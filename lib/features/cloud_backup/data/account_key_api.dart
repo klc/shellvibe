@@ -172,13 +172,19 @@ final class HandoffApi implements HandoffTransport {
   }
 
   @override
-  Future<void> writeOffer(String id, String message) =>
-      client.put('/sync/handoffs/$id/offer', body: {'message': message});
+  Future<void> writeOffer(String id, String message) async {
+    await client.put('/sync/handoffs/$id/offer', body: {'message': message});
+  }
 
   @override
-  Future<void> writeAnswer(String id, String message) =>
-      client.put('/sync/handoffs/$id/answer', body: {'message': message});
+  Future<void> writeAnswer(String id, String message) async {
+    await client.put('/sync/handoffs/$id/answer', body: {'message': message});
+  }
 
   @override
-  Future<void> close(String id) => client.delete('/sync/handoffs/$id');
+  // `async`, not `=>`: a bare `client.delete` is a Future<ApiResponse>, and a
+  // caller's `catchError((_) {})` on it throws instead of swallowing.
+  Future<void> close(String id) async {
+    await client.delete('/sync/handoffs/$id');
+  }
 }
