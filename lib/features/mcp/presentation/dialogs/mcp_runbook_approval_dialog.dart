@@ -90,7 +90,13 @@ class _McpRunbookApprovalDialogState extends State<McpRunbookApprovalDialog> {
   }
 
   void _resolve(RunbookApprovalDecision decision) {
-    if (_resolved || !mounted) return;
+    // Already closed by the host (still animating out), a pop here would take
+    // the route under this one.
+    if (_resolved ||
+        !mounted ||
+        !(ModalRoute.of(context)?.isCurrent ?? false)) {
+      return;
+    }
     _resolved = true;
     Navigator.of(context).pop(decision);
   }
@@ -175,6 +181,23 @@ class _McpRunbookApprovalDialogState extends State<McpRunbookApprovalDialog> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  // The agent's claim; the steps below are what will run.
+                  if (request.description case final description?) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      "Agent's description",
+                      style: bodyStyle?.copyWith(
+                        color: tokens.textMuted,
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      description,
+                      key: const Key('mcp_runbook_description'),
+                      style: bodyStyle?.copyWith(color: tokens.textPrimary),
+                    ),
+                  ],
                   const SizedBox(height: 8),
                   Text(
                     'Hosts · ${request.strategyLabel}',

@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../../../../core/mcp/mcp_protocol.dart';
+import '../../../../core/mcp/mcp_tool_catalog.dart';
 import '../../domain/models/mcp_enums.dart';
 import '../../domain/models/mcp_models.dart';
 
@@ -83,6 +84,31 @@ mixin McpArgReaders {
       );
     }
     return value;
+  }
+
+  /// The agent's optional `description` of a call, made safe to show:
+  /// control, whitespace and bidi/zero-width characters collapse to one
+  /// space, and it is cut to [maxAgentDescriptionChars]. Null when absent or
+  /// blank.
+  ///
+  /// It is the agent's own claim. The user reads it next to the command; the
+  /// policy, the remember choice and everything else look only at the
+  /// command.
+  String? agentDescription(Map<String, Object?> args) {
+    final raw = optionalString(args, 'description');
+    if (raw == null) return null;
+    final text = raw
+        .replaceAll(
+          RegExp(
+            r'[\s\x00-\x1F\x7F-\x9F\u200B-\u200F\u202A-\u202E\u2066-\u2069]+',
+          ),
+          ' ',
+        )
+        .trim();
+    if (text.isEmpty) return null;
+    return text.length <= maxAgentDescriptionChars
+        ? text
+        : '${text.substring(0, maxAgentDescriptionChars - 1)}…';
   }
 
   int? optionalInt(Map<String, Object?> args, String key) {

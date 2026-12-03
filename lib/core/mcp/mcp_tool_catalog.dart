@@ -40,6 +40,21 @@ const int kMcpTransferMaxTimeoutSeconds = 600;
 /// Longest `waitSeconds` an agent may give `get_runbook_run`.
 const int kMcpRunWaitMaxSeconds = 60;
 
+/// Longest agent description shown in an approval window.
+const maxAgentDescriptionChars = 200;
+
+/// The `description` argument of the tools that may ask the user to approve
+/// something, in their input schemas.
+const agentDescriptionSchema = <String, Object?>{
+  'type': 'string',
+  'maxLength': maxAgentDescriptionChars,
+  'description':
+      'One short sentence for the user: what this does and why. Shown in the '
+      'approval window next to the exact command, which is what the user '
+      'judges; it does not change what is allowed. Recommended for chained or '
+      'long commands.',
+};
+
 /// Every tool, in the order `tools/list` reports them.
 const List<McpToolDefinition> kMcpToolCatalog = [
   McpToolDefinition(
@@ -269,7 +284,9 @@ const List<McpToolDefinition> kMcpToolCatalog = [
         'as `[REDACTED:type]` before being returned. A command still running '
         'when the timeout runs out comes back with `timedOut: true`. Output '
         'that is not valid UTF-8 comes back lossy with `binary: true`; pipe it '
-        'through `base64` or `xxd` to read the bytes.',
+        'through `base64` or `xxd` to read the bytes. Pass a one-line '
+        '`description` of what the command does and why: the user sees it when '
+        'asked to approve.',
     inputSchema: {
       'type': 'object',
       'properties': {
@@ -295,6 +312,7 @@ const List<McpToolDefinition> kMcpToolCatalog = [
               'changed); clamped to a maximum of '
               '$kMcpCommandMaxTimeoutSeconds.',
         },
+        'description': agentDescriptionSchema,
       },
       'required': ['sessionId', 'command'],
       'additionalProperties': false,
@@ -345,6 +363,7 @@ const List<McpToolDefinition> kMcpToolCatalog = [
               '$kMcpTransferDefaultTimeoutSeconds; clamped to a maximum of '
               '$kMcpTransferMaxTimeoutSeconds.',
         },
+        'description': agentDescriptionSchema,
       },
       'required': ['sessionId', 'localPath', 'remotePath'],
       'additionalProperties': false,
@@ -396,6 +415,7 @@ const List<McpToolDefinition> kMcpToolCatalog = [
               '$kMcpTransferDefaultTimeoutSeconds; clamped to a maximum of '
               '$kMcpTransferMaxTimeoutSeconds.',
         },
+        'description': agentDescriptionSchema,
       },
       'required': ['sessionId', 'localPath', 'remotePath'],
       'additionalProperties': false,
@@ -489,6 +509,7 @@ const List<McpToolDefinition> kMcpToolCatalog = [
           'description':
               'With "parallel": how many hosts at once. Defaults to 4.',
         },
+        'description': agentDescriptionSchema,
       },
       'required': ['runbookId', 'hostIds'],
       'additionalProperties': false,
@@ -577,6 +598,7 @@ const List<McpToolDefinition> kMcpToolCatalog = [
           'description':
               'With "parallel": how many hosts at once. Defaults to 4.',
         },
+        'description': agentDescriptionSchema,
       },
       'required': ['snippetId', 'hostIds'],
       'additionalProperties': false,

@@ -63,6 +63,7 @@ class RunCommandTool with McpArgReaders implements McpToolHandler {
         optionalInt(args, 'timeoutSeconds') ??
         sessionPool.defaultCommandTimeout.inSeconds;
     final timeoutSeconds = rawTimeout.clamp(1, _maxTimeoutSeconds);
+    final description = agentDescription(args);
 
     final session = sessionPool.requireOwned(
       ctx.clientId,
@@ -76,6 +77,9 @@ class RunCommandTool with McpArgReaders implements McpToolHandler {
     // `McpAuditRepository`'s own contract that it performs no masking of
     // its own.
     final redactedCommand = redactor.redact(command).text;
+    final redactedDescription = description == null
+        ? null
+        : redactor.redact(description).text;
 
     // Re-checked here rather than trusted from `open_session` time: a grant
     // can expire, be revoked, or enter cooldown while a session stays open
@@ -93,6 +97,7 @@ class RunCommandTool with McpArgReaders implements McpToolHandler {
         ctx: ctx,
         session: session,
         redactedCommand: redactedCommand,
+        redactedDescription: redactedDescription,
         timeoutSeconds: timeoutSeconds,
         decision: AuditDecision.autoDenied,
       );
@@ -109,6 +114,7 @@ class RunCommandTool with McpArgReaders implements McpToolHandler {
         ctx: ctx,
         session: session,
         redactedCommand: redactedCommand,
+        redactedDescription: redactedDescription,
         timeoutSeconds: timeoutSeconds,
         decision: AuditDecision.autoDenied,
       );
@@ -155,6 +161,7 @@ class RunCommandTool with McpArgReaders implements McpToolHandler {
           ctx: ctx,
           session: session,
           redactedCommand: redactedCommand,
+          redactedDescription: redactedDescription,
           timeoutSeconds: timeoutSeconds,
           decision: AuditDecision.denied,
           category: decision.category,
@@ -171,6 +178,7 @@ class RunCommandTool with McpArgReaders implements McpToolHandler {
           ctx: ctx,
           session: session,
           redactedCommand: redactedCommand,
+          redactedDescription: redactedDescription,
           timeoutSeconds: timeoutSeconds,
           decision: AuditDecision.denied,
           category: decision.category,
@@ -195,6 +203,7 @@ class RunCommandTool with McpArgReaders implements McpToolHandler {
           cwd: cwd,
           category: decision.category,
           canRemember: policyEngine.canRemember(decision.category),
+          description: description,
         );
         final approval = await approvalCoordinator.requestCommandApproval(
           approvalRequest,
@@ -204,6 +213,7 @@ class RunCommandTool with McpArgReaders implements McpToolHandler {
             ctx: ctx,
             session: session,
             redactedCommand: redactedCommand,
+            redactedDescription: redactedDescription,
             timeoutSeconds: timeoutSeconds,
             decision: AuditDecision.denied,
             category: decision.category,
@@ -231,6 +241,7 @@ class RunCommandTool with McpArgReaders implements McpToolHandler {
           command: command,
           cwd: cwd,
           redactedCommand: redactedCommand,
+          redactedDescription: redactedDescription,
           timeoutSeconds: timeoutSeconds,
           category: decision.category,
           successDecision: AuditDecision.confirmed,
@@ -243,6 +254,7 @@ class RunCommandTool with McpArgReaders implements McpToolHandler {
           command: command,
           cwd: cwd,
           redactedCommand: redactedCommand,
+          redactedDescription: redactedDescription,
           timeoutSeconds: timeoutSeconds,
           category: decision.category,
           successDecision: AuditDecision.allowed,
@@ -263,6 +275,7 @@ class RunCommandTool with McpArgReaders implements McpToolHandler {
     required String command,
     required String cwd,
     required String redactedCommand,
+    String? redactedDescription,
     required int timeoutSeconds,
     required RiskCategory category,
     required AuditDecision successDecision,
@@ -319,6 +332,7 @@ class RunCommandTool with McpArgReaders implements McpToolHandler {
         ctx: ctx,
         session: session,
         redactedCommand: redactedCommand,
+        redactedDescription: redactedDescription,
         timeoutSeconds: timeoutSeconds,
         decision: successDecision,
         category: category,
@@ -334,6 +348,7 @@ class RunCommandTool with McpArgReaders implements McpToolHandler {
         ctx: ctx,
         session: session,
         redactedCommand: redactedCommand,
+        redactedDescription: redactedDescription,
         timeoutSeconds: timeoutSeconds,
         decision: AuditDecision.error,
         category: category,
@@ -346,6 +361,7 @@ class RunCommandTool with McpArgReaders implements McpToolHandler {
     required McpToolContext ctx,
     required McpSession session,
     required String redactedCommand,
+    String? redactedDescription,
     required int timeoutSeconds,
     required AuditDecision decision,
     RiskCategory? category,
@@ -365,6 +381,7 @@ class RunCommandTool with McpArgReaders implements McpToolHandler {
         'sessionId': session.sessionId,
         'command': redactedCommand,
         'timeoutSeconds': timeoutSeconds,
+        'description': ?redactedDescription,
       },
       decision: decision,
       category: category,
