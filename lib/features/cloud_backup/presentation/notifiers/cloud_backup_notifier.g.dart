@@ -46,7 +46,7 @@ final class CloudBackupNotifierProvider
 }
 
 String _$cloudBackupNotifierHash() =>
-    r'8ad05656ea59871d38361d1e17cd2a7b0ecd0f12';
+    r'e46ac92d1075bc202cbd661d638ebb30b501f0ba';
 
 /// Drives the cloud backup surface.
 ///

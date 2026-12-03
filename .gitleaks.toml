@@ -37,6 +37,9 @@ output_redactor_partial_key_test.dart checks that a PEM key cut in half by the
 output cap is still masked. Its "key" is an OpenSSH envelope around two made-up
 body lines that end in `dummybodyline1` and `dummybodyline2`.
 
+device_handoff_test.dart plays the server against the QR handoff; its account
+key is 'YWNj...MC0=', the base64 of the text "account-key-account-key-account-".
+
 Podfile.lock records a checksum per pod, which reads as an API key.
 """
 paths = [
@@ -45,5 +48,6 @@ paths = [
   '''^test/unit/features/mcp/runbook_tools_test\.dart$''',
   '''^test/unit/features/vault/identities_notifier_test\.dart$''',
   '''^test/unit/features/hosts/ssh_config_import_service_test\.dart$''',
+  '''^test/unit/core/sync/device_handoff_test\.dart$''',
   '''^(macos|ios)/Podfile\.lock$''',
 ]
