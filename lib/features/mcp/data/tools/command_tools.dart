@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:cryptography/dart.dart';
 
 import '../../../../core/mcp/mcp_protocol.dart';
+import '../../../../core/mcp/mcp_tool_catalog.dart';
 import '../../../../shared/database/daos/hosts_dao.dart';
 import '../../domain/models/mcp_enums.dart';
 import '../../domain/models/mcp_models.dart';
@@ -46,58 +47,13 @@ class RunCommandTool with McpArgReaders implements McpToolHandler {
     required this.redactor,
   });
 
-  static const int _maxTimeoutSeconds = 600;
+  static const int _maxTimeoutSeconds = kMcpCommandMaxTimeoutSeconds;
 
   @override
   String get name => 'run_command';
 
   @override
-  McpToolDefinition get definition => McpToolDefinition(
-    name: name,
-    description:
-        'Runs one shell command on a remote server over SSH, through an '
-        'already-open session (see open_session). The command is checked '
-        'against this host\'s access policy before it runs: it may execute '
-        'immediately, be denied '
-        'outright (POLICY_DENIED), be rejected because it needs a terminal '
-        '(INTERACTIVE_COMMAND — the error message gives you a batch-mode '
-        'command to retry with instead), or pause while the user is asked '
-        'to approve it. `cd` and environment persist across calls on the '
-        'same session; the response always reports the resulting working '
-        'directory. stdout/stderr are scanned and secrets are masked as '
-        '`[REDACTED:type]` before being returned. A command still running '
-        'when the timeout runs out comes back with `timedOut: true`. Output '
-        'that is not valid UTF-8 comes back lossy with `binary: true`; pipe '
-        'it through `base64` or `xxd` to read the bytes.',
-    inputSchema: const {
-      'type': 'object',
-      'properties': {
-        'sessionId': {
-          'type': 'string',
-          'description': 'The sessionId returned by open_session.',
-        },
-        'command': {
-          'type': 'string',
-          'description':
-              'The full shell command to run, exactly as it should be typed '
-              'at a prompt. Runs in the session\'s current working '
-              'directory; use `cd` within the command to change it.',
-        },
-        'timeoutSeconds': {
-          'type': 'integer',
-          'minimum': 1,
-          'maximum': _maxTimeoutSeconds,
-          'description':
-              'How long to wait for the command before attempting recovery '
-              '(Ctrl-C, then reopening the shell if that does not work). '
-              'Defaults to the timeout set in ShellVibe\'s settings (60 '
-              'unless changed); clamped to a maximum of $_maxTimeoutSeconds.',
-        },
-      },
-      'required': ['sessionId', 'command'],
-      'additionalProperties': false,
-    },
-  );
+  McpToolDefinition get definition => mcpToolDefinition(name);
 
   @override
   Future<Object?> execute(McpToolContext ctx, Map<String, Object?> args) async {

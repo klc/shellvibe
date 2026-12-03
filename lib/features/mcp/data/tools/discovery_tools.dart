@@ -1,4 +1,5 @@
 import '../../../../core/mcp/mcp_protocol.dart';
+import '../../../../core/mcp/mcp_tool_catalog.dart';
 import '../../../../shared/database/app_database.dart' show Host;
 import '../../../../shared/database/daos/hosts_dao.dart';
 import '../../../../shared/database/daos/workspaces_dao.dart';
@@ -51,33 +52,7 @@ class ListHostsTool with McpArgReaders implements McpToolHandler {
   String get name => 'list_hosts';
 
   @override
-  McpToolDefinition get definition => McpToolDefinition(
-    name: name,
-    description:
-        'Start here to run anything on a remote server over SSH. '
-        'Lists every host registered in this client\'s workspace that is '
-        'visible to MCP agents (a host owner can hide any host from agents '
-        'entirely; hidden hosts never appear here). Returns '
-        '{"workspace": {"id", "name"}, "hosts": [...]}. IMPORTANT: this '
-        'token is bound to ONE workspace for its whole life, named in '
-        '"workspace" — switching workspaces in the ShellVibe window does not '
-        'change what this tool returns, and hosts saved in another workspace '
-        'are never listed here. If the user asks for a host that is missing, '
-        'tell them which workspace you can see and that the host may live in '
-        'a different one, which this connection cannot see. For each host '
-        'this reports its maxMode (the most any grant there can allow), '
-        'whether the caller currently has access ("granted"/"none") and, if '
-        'granted, the access mode. The '
-        'hostId returned here is the ONLY handle any MCP tool ever gives you '
-        'on a host: hostname, port, username, and credentials are never '
-        'returned by this or any other tool. To act on a host, request access '
-        'with request_host_access, then open_session with its hostId.',
-    inputSchema: const {
-      'type': 'object',
-      'properties': <String, Object?>{},
-      'additionalProperties': false,
-    },
-  );
+  McpToolDefinition get definition => mcpToolDefinition(name);
 
   @override
   Future<Object?> execute(McpToolContext ctx, Map<String, Object?> args) async {
@@ -153,27 +128,7 @@ class DescribeHostTool with McpArgReaders implements McpToolHandler {
   String get name => 'describe_host';
 
   @override
-  McpToolDefinition get definition => McpToolDefinition(
-    name: name,
-    description:
-        'Returns detail on one host by id, including the current access '
-        'grant (if any) and, when the host is reached through another host, '
-        'that jump host\'s label. As with list_hosts, no credential, '
-        'username, or identity id is ever included — jumpHost is a label, '
-        'not a connection target you can use directly.',
-    inputSchema: const {
-      'type': 'object',
-      'properties': {
-        'hostId': {
-          'type': 'string',
-          'description':
-              'The opaque id of the host to describe, as returned by list_hosts.',
-        },
-      },
-      'required': ['hostId'],
-      'additionalProperties': false,
-    },
-  );
+  McpToolDefinition get definition => mcpToolDefinition(name);
 
   @override
   Future<Object?> execute(McpToolContext ctx, Map<String, Object?> args) async {
@@ -244,54 +199,7 @@ class RequestHostAccessTool with McpArgReaders implements McpToolHandler {
   String get name => 'request_host_access';
 
   @override
-  McpToolDefinition get definition => McpToolDefinition(
-    name: name,
-    description:
-        'Requests access to one or more hosts in a single approval window. '
-        'The user can approve some hosts and deny others, and can change the '
-        'mode per host, so the response reports "granted" and "denied" '
-        'separately — plan around what you did not get rather than assuming '
-        'the whole batch succeeded. A grant below the mode you asked for '
-        'carries "requestedMode" and a "reason": "max_mode" (the host allows '
-        'no more), "user_lowered", or, when you asked to raise a grant you '
-        'already hold, "user_denied", "timeout" or "cancelled" with the held '
-        'grant kept. Do not re-ask an upgrade the user denied; work within '
-        'the mode you have or tell the user. Call this once with everything you '
-        'expect to need for the task at hand: open_session refuses to open '
-        'an approval window on its own, so a host missing from this call '
-        'means a HOST_ACCESS_REQUIRED error later.',
-    inputSchema: const {
-      'type': 'object',
-      'properties': {
-        'hostIds': {
-          'type': 'array',
-          'items': {'type': 'string'},
-          'minItems': 1,
-          'description':
-              'The opaque hostId values (from list_hosts or describe_host) '
-              'to request access to.',
-        },
-        'reason': {
-          'type': 'string',
-          'description':
-              'A short, human-readable reason for the request. Shown to the '
-              'user verbatim in the approval window, e.g. "Investigating '
-              'disk usage on the web tier".',
-        },
-        'requestedMode': {
-          'type': 'string',
-          'enum': ['readonly', 'guarded', 'autonomous'],
-          'description':
-              'Access mode to request for every host in this call. Never '
-              'granted above a host\'s own maxMode (see list_hosts), and the '
-              'user can still lower it per host in the approval window. '
-              'Omit to ask for each host\'s maxMode.',
-        },
-      },
-      'required': ['hostIds', 'reason'],
-      'additionalProperties': false,
-    },
-  );
+  McpToolDefinition get definition => mcpToolDefinition(name);
 
   @override
   Future<Object?> execute(McpToolContext ctx, Map<String, Object?> args) async {

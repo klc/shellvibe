@@ -1,4 +1,5 @@
 import '../../../../core/mcp/mcp_protocol.dart';
+import '../../../../core/mcp/mcp_tool_catalog.dart';
 import '../../../../shared/database/daos/identities_dao.dart';
 import '../../../hosts/data/repositories/hosts_repository.dart';
 import '../../domain/models/mcp_enums.dart';
@@ -35,49 +36,7 @@ class AddHostTool with McpArgReaders implements McpToolHandler {
   String get name => 'add_host';
 
   @override
-  McpToolDefinition get definition => McpToolDefinition(
-    name: name,
-    description:
-        'Saves a new SSH server in ShellVibe, after the user approves it in '
-        'a window that shows the address you give. You give only the '
-        'address: never a password, key or other credential. The user '
-        'attaches their own credentials in that window. If a host with the '
-        'same hostname and port is already saved, nothing is added and you '
-        'get its hostId (status "exists"); a label another host already has '
-        'is refused. A saved host is not granted to you: call '
-        'request_host_access for it before open_session. Its host key is not '
-        'trusted yet, so the first open_session may answer '
-        'HOST_KEY_UNTRUSTED until the user connects once from ShellVibe. Use '
-        'this only when the user asked you to work on a server that '
-        'list_hosts does not have.',
-    inputSchema: const {
-      'type': 'object',
-      'properties': {
-        'label': {
-          'type': 'string',
-          'description': 'A short name the user will recognize, e.g. "web-1".',
-        },
-        'hostname': {
-          'type': 'string',
-          'description': 'The DNS name or IP address to connect to.',
-        },
-        'port': {
-          'type': 'integer',
-          'minimum': 1,
-          'maximum': 65535,
-          'description': 'The SSH port. Defaults to 22.',
-        },
-        'username': {
-          'type': 'string',
-          'description':
-              'The user to log in as, if known. It is used over the user '
-              'name of the identity the user attaches.',
-        },
-      },
-      'required': ['label', 'hostname'],
-      'additionalProperties': false,
-    },
-  );
+  McpToolDefinition get definition => mcpToolDefinition(name);
 
   // Not starting with "-": the hostname and user name end up on an ssh
   // command line, where a leading dash would be an option.

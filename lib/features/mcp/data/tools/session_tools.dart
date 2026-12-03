@@ -1,4 +1,5 @@
 import '../../../../core/mcp/mcp_protocol.dart';
+import '../../../../core/mcp/mcp_tool_catalog.dart';
 import '../../../../shared/database/daos/hosts_dao.dart';
 import '../../../hosts/data/repositories/hosts_repository.dart';
 import '../../domain/models/mcp_enums.dart';
@@ -36,31 +37,7 @@ class OpenSessionTool with McpArgReaders implements McpToolHandler {
   String get name => 'open_session';
 
   @override
-  McpToolDefinition get definition => McpToolDefinition(
-    name: name,
-    description:
-        'SSH into a remote server. '
-        'Opens a new persistent, PTY-less shell session on a host you '
-        'already have access to (see request_host_access). Fails with '
-        'HOST_ACCESS_REQUIRED if you do not — this tool never prompts the '
-        'user itself, request access first. The returned session stays open '
-        '(and visible to the user in a read-only terminal tab) until '
-        'close_session, an idle timeout, or the MCP connection drops; use '
-        'the returned sessionId with run_command.',
-    inputSchema: const {
-      'type': 'object',
-      'properties': {
-        'hostId': {
-          'type': 'string',
-          'description':
-              'The opaque id of the host to connect to, as returned by '
-              'list_hosts or request_host_access.',
-        },
-      },
-      'required': ['hostId'],
-      'additionalProperties': false,
-    },
-  );
+  McpToolDefinition get definition => mcpToolDefinition(name);
 
   @override
   Future<Object?> execute(McpToolContext ctx, Map<String, Object?> args) async {
@@ -164,17 +141,7 @@ class ListSessionsTool implements McpToolHandler {
   String get name => 'list_sessions';
 
   @override
-  McpToolDefinition get definition => McpToolDefinition(
-    name: name,
-    description:
-        'Lists every session this client currently has open, across every '
-        'host, including whether each one is busy running a command.',
-    inputSchema: const {
-      'type': 'object',
-      'properties': <String, Object?>{},
-      'additionalProperties': false,
-    },
-  );
+  McpToolDefinition get definition => mcpToolDefinition(name);
 
   @override
   Future<Object?> execute(McpToolContext ctx, Map<String, Object?> args) async {
@@ -212,24 +179,7 @@ class CloseSessionTool with McpArgReaders implements McpToolHandler {
   String get name => 'close_session';
 
   @override
-  McpToolDefinition get definition => McpToolDefinition(
-    name: name,
-    description:
-        'Closes an open session: tears down its shell and SSH connection. '
-        'The session id becomes invalid immediately; open a new session to '
-        'reach the same host again.',
-    inputSchema: const {
-      'type': 'object',
-      'properties': {
-        'sessionId': {
-          'type': 'string',
-          'description': 'The sessionId returned by open_session.',
-        },
-      },
-      'required': ['sessionId'],
-      'additionalProperties': false,
-    },
-  );
+  McpToolDefinition get definition => mcpToolDefinition(name);
 
   @override
   Future<Object?> execute(McpToolContext ctx, Map<String, Object?> args) async {
@@ -260,27 +210,7 @@ class InterruptTool with McpArgReaders implements McpToolHandler {
   String get name => 'interrupt';
 
   @override
-  McpToolDefinition get definition => McpToolDefinition(
-    name: name,
-    description:
-        'Stops whatever is running on a session, e.g. a command taking far '
-        'longer than expected. Safe to call even if nothing is currently '
-        'running. This resets the session\'s shell: the working directory is '
-        'restored, but shell variables and background jobs are gone, and any '
-        'run_command still in flight returns immediately marked interrupted. '
-        'Plan on having lost that state rather than assuming continuity.',
-    inputSchema: const {
-      'type': 'object',
-      'properties': {
-        'sessionId': {
-          'type': 'string',
-          'description': 'The sessionId returned by open_session.',
-        },
-      },
-      'required': ['sessionId'],
-      'additionalProperties': false,
-    },
-  );
+  McpToolDefinition get definition => mcpToolDefinition(name);
 
   @override
   Future<Object?> execute(McpToolContext ctx, Map<String, Object?> args) async {

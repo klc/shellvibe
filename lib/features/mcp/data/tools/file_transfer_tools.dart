@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:uuid/uuid.dart';
 
 import '../../../../core/mcp/mcp_protocol.dart';
+import '../../../../core/mcp/mcp_tool_catalog.dart';
 import '../../../../shared/database/daos/hosts_dao.dart';
 import '../../../sftp/data/sftp_service.dart';
 import '../../domain/models/mcp_enums.dart';
@@ -67,8 +68,8 @@ class FileTransferTool with McpArgReaders implements McpToolHandler {
     required this.approvalCoordinator,
   }) : upload = false;
 
-  static const int _defaultTimeoutSeconds = 300;
-  static const int _maxTimeoutSeconds = 600;
+  static const int _defaultTimeoutSeconds = kMcpTransferDefaultTimeoutSeconds;
+  static const int _maxTimeoutSeconds = kMcpTransferMaxTimeoutSeconds;
 
   /// How long any one remote cleanup step may take. A stalled link would
   /// otherwise hold the call, and the session's busy flag, forever.
@@ -80,69 +81,7 @@ class FileTransferTool with McpArgReaders implements McpToolHandler {
   String get name => upload ? 'upload_file' : 'download_file';
 
   @override
-  McpToolDefinition get definition => McpToolDefinition(
-    name: name,
-    description: upload
-        ? 'Uploads one regular file from this computer to a remote server '
-              'over SSH (SFTP), through an already-open session (see '
-              'open_session). Use this instead of scp, sftp or rsync. To move '
-              'a directory, tar it first. The transfer is checked against '
-              'the host\'s access policy and may be denied (POLICY_DENIED) or '
-              'pause while the user is asked to approve it. An existing remote '
-              'file is never replaced unless overwrite is true '
-              '(DESTINATION_EXISTS). Returns the resolved remote path, the '
-              'byte count and the SHA-256 of what was sent.'
-        : 'Downloads one regular file from a remote server to this computer '
-              'over SSH (SFTP), through an already-open session (see '
-              'open_session). Use this instead of scp, sftp or rsync. To fetch '
-              'a directory, tar it on the server first. The transfer is '
-              'checked against the host\'s access policy and may be denied '
-              '(POLICY_DENIED) or pause while the user is asked to approve it. '
-              'The file\'s bytes are not scanned for secrets. An existing local '
-              'file is never replaced unless overwrite is true '
-              '(DESTINATION_EXISTS); the local directory must already exist. '
-              'Returns the resolved remote path, the byte count and the '
-              'SHA-256 of what was received.',
-    inputSchema: {
-      'type': 'object',
-      'properties': {
-        'sessionId': {
-          'type': 'string',
-          'description': 'The sessionId returned by open_session.',
-        },
-        'localPath': {
-          'type': 'string',
-          'description': upload
-              ? 'Absolute path of the file on this computer to upload.'
-              : 'Absolute path on this computer to write the file to.',
-        },
-        'remotePath': {
-          'type': 'string',
-          'description':
-              'Path on the server: absolute, relative to the session\'s '
-              'current directory, or starting with ~/ for the login user\'s '
-              'home.',
-        },
-        'overwrite': {
-          'type': 'boolean',
-          'description': upload
-              ? 'Replace the remote file if it exists. Defaults to false.'
-              : 'Replace the local file if it exists. Defaults to false.',
-        },
-        'timeoutSeconds': {
-          'type': 'integer',
-          'minimum': 1,
-          'maximum': _maxTimeoutSeconds,
-          'description':
-              'How long the transfer may take before it is aborted and any '
-              'partial file removed. Defaults to $_defaultTimeoutSeconds; '
-              'clamped to a maximum of $_maxTimeoutSeconds.',
-        },
-      },
-      'required': ['sessionId', 'localPath', 'remotePath'],
-      'additionalProperties': false,
-    },
-  );
+  McpToolDefinition get definition => mcpToolDefinition(name);
 
   @override
   Future<Object?> execute(McpToolContext ctx, Map<String, Object?> args) async {
