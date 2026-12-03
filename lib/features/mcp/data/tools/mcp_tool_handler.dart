@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../../../../core/mcp/mcp_protocol.dart';
+import '../../../../core/mcp/mcp_tool_catalog.dart';
 import '../../domain/models/mcp_enums.dart';
 import '../../domain/models/mcp_models.dart';
 
@@ -50,21 +51,6 @@ abstract class McpToolHandler {
   /// the agent should be told about by machine-readable code.
   Future<Object?> execute(McpToolContext ctx, Map<String, Object?> args);
 }
-
-/// Longest agent description shown in an approval window.
-const maxAgentDescriptionChars = 200;
-
-/// The `description` argument of the tools that may ask the user to approve
-/// something, in their input schemas.
-const agentDescriptionSchema = <String, Object?>{
-  'type': 'string',
-  'maxLength': maxAgentDescriptionChars,
-  'description':
-      'One short sentence for the user: what this does and why. Shown in the '
-      'approval window next to the exact command, which is what the user '
-      'judges; it does not change what is allowed. Recommended for chained '
-      'or long commands.',
-};
 
 /// Argument-reading helpers shared by every handler.
 ///

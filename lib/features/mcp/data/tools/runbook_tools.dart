@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:uuid/uuid.dart';
 
 import '../../../../core/mcp/mcp_protocol.dart';
+import '../../../../core/mcp/mcp_tool_catalog.dart';
 import '../../../../shared/database/daos/hosts_dao.dart';
 import '../../../hosts/data/repositories/hosts_repository.dart';
 import '../../../hosts/domain/models/host_model.dart';
@@ -95,37 +96,7 @@ class ListRunbooksTool with McpArgReaders implements McpToolHandler {
   String get name => 'list_runbooks';
 
   @override
-  McpToolDefinition get definition => McpToolDefinition(
-    name: name,
-    description:
-        'Lists the runbooks in this client\'s workspace: multi-step '
-        'operations the user wrote down in ShellVibe, each with its steps, '
-        'the variables it asks for and the hosts it is usually run on. '
-        'Prefer a runbook to improvising the same work with run_command: it '
-        'is exactly what the user has already decided the operation is. '
-        'A step is a command, a snippet (shown by title) or an approval '
-        'gate (shown by its message). Variables list their type, whether '
-        'they are required and, for a choice, the options; a "secret" '
-        'variable cannot be passed by you: the user types it in the approval '
-        'window. "defaultHostIds" are only hosts you may see. To run one, '
-        'call run_runbook, which always asks the user.',
-    inputSchema: const {
-      'type': 'object',
-      'properties': {
-        'query': {
-          'type': 'string',
-          'description':
-              'Only runbooks whose title, description, tags or step text '
-              'contain this, ignoring case.',
-        },
-        'tag': {
-          'type': 'string',
-          'description': 'Only runbooks carrying exactly this tag.',
-        },
-      },
-      'additionalProperties': false,
-    },
-  );
+  McpToolDefinition get definition => mcpToolDefinition(name);
 
   @override
   Future<Object?> execute(McpToolContext ctx, Map<String, Object?> args) async {
@@ -245,32 +216,7 @@ class ListSnippetsTool with McpArgReaders implements McpToolHandler {
   String get name => 'list_snippets';
 
   @override
-  McpToolDefinition get definition => McpToolDefinition(
-    name: name,
-    description:
-        'Lists the snippets in this client\'s workspace: single commands the '
-        'user saved in ShellVibe, each with its command text (secrets '
-        'masked) and the variables it asks for, described as in '
-        'list_runbooks. Prefer a snippet to retyping the same command with '
-        'run_command. To run one on hosts, call run_snippet, which always '
-        'asks the user.',
-    inputSchema: const {
-      'type': 'object',
-      'properties': {
-        'query': {
-          'type': 'string',
-          'description':
-              'Only snippets whose title, tags or command contain this, '
-              'ignoring case.',
-        },
-        'tag': {
-          'type': 'string',
-          'description': 'Only snippets carrying exactly this tag.',
-        },
-      },
-      'additionalProperties': false,
-    },
-  );
+  McpToolDefinition get definition => mcpToolDefinition(name);
 
   @override
   Future<Object?> execute(McpToolContext ctx, Map<String, Object?> args) async {
@@ -458,85 +404,8 @@ class RunRunbookTool with McpArgReaders implements McpToolHandler {
 
   String get _idArg => forSnippet ? 'snippetId' : 'runbookId';
 
-  static const _runbookIntro =
-      'Starts a runbook (see list_runbooks) on one or more hosts and '
-      'returns at once with a runId; the run goes on in ShellVibe. Every '
-      'call pauses for the user to approve it in a window that shows the '
-      'steps, the hosts and the values: there '
-      'is no policy mode or earlier approval that skips this, because a '
-      'runbook is several commands on several hosts. ';
-
-  static const _snippetIntro =
-      'Starts a snippet (see list_snippets) on one or more hosts as a '
-      'one-step run with a 60 second timeout, and returns at once with a '
-      'runId; the run goes on in ShellVibe. Every call pauses for the user '
-      'to approve it in a window that shows the command, the hosts and the '
-      'values: no policy mode or earlier approval skips this. For a quick '
-      'read on one host, run_command is the lighter tool, and the only one '
-      'a read only host allows. ';
-
   @override
-  McpToolDefinition get definition => McpToolDefinition(
-    name: name,
-    description:
-        '${forSnippet ? _snippetIntro : _runbookIntro}Every host must be '
-        'visible to you and already granted (request_host_access first, or '
-        'you get HOST_ACCESS_REQUIRED), and not read only: a host whose '
-        'maxMode or grant is readonly refuses with POLICY_DENIED. Pass only '
-        'non-secret variables, as plain values (letters, digits, spaces and '
-        r'_-.,:/@%+=~^; no shell syntax); a '
-        'secret variable is typed by the user in the approval window, and '
-        'passing one is rejected. Required variables that are missing are '
-        'reported before the user is asked anything. One run at a time: '
-        'while another is in progress you get RUNBOOK_BUSY. Follow the run '
-        'with get_runbook_run; stop it with cancel_runbook_run. An '
-        'approval step in the runbook waits for the user to press Continue '
-        'in ShellVibe: you cannot continue it.',
-    inputSchema: {
-      'type': 'object',
-      'properties': {
-        _idArg: {
-          'type': 'string',
-          'description': forSnippet
-              ? 'The id of the snippet, from list_snippets.'
-              : 'The id of the runbook, from list_runbooks.',
-        },
-        'hostIds': const {
-          'type': 'array',
-          'items': {'type': 'string'},
-          'minItems': 1,
-          'description':
-              'The hosts to run it on: ids from list_hosts that you have '
-              'been granted access to.',
-        },
-        'variables': {
-          'type': 'object',
-          'additionalProperties': {'type': 'string'},
-          'description':
-              'Values for the non-secret variables, by name. '
-              'A variable with a default may be left out.',
-        },
-        'strategy': {
-          'type': 'string',
-          'enum': ['parallel', 'rolling'],
-          'description':
-              '"parallel" (default) runs several hosts at once; "rolling" '
-              'runs one host at a time and stops at the first failure, '
-              'leaving the rest unstarted: use it for a canary.',
-        },
-        'concurrency': {
-          'type': 'integer',
-          'minimum': 1,
-          'maximum': 8,
-          'description':
-              'With "parallel": how many hosts at once. Defaults to 4.',
-        },
-        'description': agentDescriptionSchema,
-      },
-      'required': [_idArg, 'hostIds'],
-      'additionalProperties': false,
-    },
-  );
+  McpToolDefinition get definition => mcpToolDefinition(name);
 
   @override
   Future<Object?> execute(McpToolContext ctx, Map<String, Object?> args) async {
@@ -936,44 +805,13 @@ class GetRunbookRunTool with McpArgReaders implements McpToolHandler {
     required this.redactor,
   });
 
-  static const int maxWaitSeconds = 60;
+  static const int maxWaitSeconds = kMcpRunWaitMaxSeconds;
 
   @override
   String get name => 'get_runbook_run';
 
   @override
-  McpToolDefinition get definition => McpToolDefinition(
-    name: name,
-    description:
-        'Reports a run you started with run_runbook or run_snippet: an overall '
-        'status ("running", "waiting_for_approval", "succeeded", "failed" '
-        'or "cancelled"), each host\'s status and error, and each step\'s '
-        'status, exit code, attempts and output (the last 8 KiB, with '
-        'secrets masked). Works for the run in progress and for finished '
-        'ones. waitSeconds holds the call open until the run settles or the '
-        'time runs out, so you need not poll in a tight loop. When the '
-        'status is "waiting_for_approval" the user has to press Continue in '
-        'ShellVibe: you cannot. You can only read runs you started.',
-    inputSchema: const {
-      'type': 'object',
-      'properties': {
-        'runId': {
-          'type': 'string',
-          'description': 'The runId run_runbook or run_snippet returned.',
-        },
-        'waitSeconds': {
-          'type': 'integer',
-          'minimum': 0,
-          'maximum': maxWaitSeconds,
-          'description':
-              'Wait up to this long for the run to settle before answering. '
-              'Defaults to 0: answer at once.',
-        },
-      },
-      'required': ['runId'],
-      'additionalProperties': false,
-    },
-  );
+  McpToolDefinition get definition => mcpToolDefinition(name);
 
   @override
   Future<Object?> execute(McpToolContext ctx, Map<String, Object?> args) async {
@@ -1035,25 +873,7 @@ class CancelRunbookRunTool with McpArgReaders implements McpToolHandler {
   String get name => 'cancel_runbook_run';
 
   @override
-  McpToolDefinition get definition => McpToolDefinition(
-    name: name,
-    description:
-        'Stops a runbook run you started: running commands are interrupted, '
-        'the connections are closed and steps that had not run are marked '
-        'cancelled. A run that has already finished is reported as it '
-        'ended, not an error. You can only cancel runs you started.',
-    inputSchema: const {
-      'type': 'object',
-      'properties': {
-        'runId': {
-          'type': 'string',
-          'description': 'The runId run_runbook or run_snippet returned.',
-        },
-      },
-      'required': ['runId'],
-      'additionalProperties': false,
-    },
-  );
+  McpToolDefinition get definition => mcpToolDefinition(name);
 
   @override
   Future<Object?> execute(McpToolContext ctx, Map<String, Object?> args) async {

@@ -3,9 +3,11 @@
 A tiny, dependency-free stdio-to-HTTP bridge. It is what an MCP client (an
 AI agent's tool runner) actually launches as a subprocess: it speaks
 JSON-RPC over stdin/stdout, and relays every line to the ShellVibe desktop
-app's local MCP server over `http://127.0.0.1:<port>/mcp`. The app must be
-running for any of this to do anything — see `docs/mcp_plan.md` for the
-endpoint file and HTTP server it talks to.
+app's local MCP server over `http://127.0.0.1:<port>/mcp` — see
+`docs/mcp_plan.md` for the endpoint file and HTTP server it talks to. While
+the app is not running it answers `initialize`, `tools/list` and `ping`
+itself from `lib/core/mcp/mcp_tool_catalog.dart`, the same catalog the app
+serves, and every tool call with "ShellVibe is not running".
 
 This package has no Flutter dependency by design, so it is not built with
 `flutter build`. It is compiled standalone with `dart compile exe`.

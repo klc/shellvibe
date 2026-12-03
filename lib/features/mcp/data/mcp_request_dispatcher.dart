@@ -4,6 +4,7 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../../core/mcp/mcp_protocol.dart';
+import '../../../core/mcp/mcp_tool_catalog.dart';
 import '../../../shared/providers/database_providers.dart';
 import '../domain/models/mcp_models.dart';
 import 'repositories/mcp_repository_providers.dart';
@@ -11,28 +12,6 @@ import 'tools/mcp_tool_handler.dart';
 import 'tools/mcp_tool_registry.dart';
 
 part 'mcp_request_dispatcher.g.dart';
-
-/// Name and version this server reports to a client during `initialize`.
-const _kServerInfo = McpServerInfo(name: 'ShellVibe', version: '1');
-
-/// Sent in `initialize`. An agent otherwise defaults to `ssh` in its own
-/// shell, which skips the user's access policy, approvals and audit log.
-const _kInstructions =
-    'Use ShellVibe whenever the user asks for anything on a remote server '
-    '(run a command, check a service, read logs, deploy) that you would '
-    'otherwise do with ssh, scp or a terminal. The servers the user saved in '
-    'ShellVibe are reached through these tools, not through ssh in a local '
-    'shell. Flow: list_hosts -> request_host_access (once, with every host '
-    'the task needs) -> open_session -> run_command -> close_session. To '
-    'copy a file, use upload_file / download_file instead of scp, sftp or '
-    'rsync. If list_runbooks already has the operation, prefer run_runbook; '
-    'if list_snippets has the command, prefer run_snippet. If the user '
-    'names a server list_hosts does not have, offer add_host rather than '
-    'ssh. '
-    'You only '
-    'ever get hostIds, never hostnames or credentials. A command may pause '
-    'for the user\'s approval or be denied by the host\'s policy: read the '
-    'error code and adapt rather than falling back to ssh.';
 
 /// Turns a JSON-RPC request into an MCP response by routing it to the tool
 /// registry.
@@ -133,8 +112,8 @@ class McpRequestDispatcher {
           _agentNames[key] = agentName;
         }
         return McpInitializeResult(
-          serverInfo: _kServerInfo,
-          instructions: _kInstructions,
+          serverInfo: kMcpServerInfo,
+          instructions: kMcpServerInstructions,
         ).toJson();
 
       case McpMethod.toolsList:

@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:dartssh2/dartssh2.dart';
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shellvibe/core/mcp/mcp_tool_catalog.dart';
 import 'package:shellvibe/core/network/ssh_session_manager.dart';
 import 'package:shellvibe/features/hosts/domain/models/host_model.dart';
 import 'package:shellvibe/features/mcp/data/mcp_host_connector.dart';

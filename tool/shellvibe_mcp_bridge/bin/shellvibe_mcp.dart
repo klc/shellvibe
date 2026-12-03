@@ -25,6 +25,13 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+// The app's own protocol types and tool catalog, imported by path: both
+// files need nothing but dart:convert, so they compile here without Flutter.
+// A path dependency on the app's package would pull Flutter in.
+// ignore: avoid_relative_lib_imports
+import '../../../lib/core/mcp/mcp_protocol.dart';
+// ignore: avoid_relative_lib_imports
+import '../../../lib/core/mcp/mcp_tool_catalog.dart';
 import 'remote_shell_hook.dart';
 
 const int _parseErrorCode = -32700;
@@ -175,20 +182,36 @@ Future<void> _handleLine(String line, String endpointPath) async {
     if (!isNotification) await _writeFrame(frame);
   }
 
+  final method = decoded['method'];
+
+  // The app is not there: answer what needs no app, and only a tool call
+  // gets "not running", so a client started before ShellVibe still lists the
+  // server and its tools instead of marking it failed.
+  Future<void> replyOffline() async {
+    final result = _offlineResult(method);
+    if (result == null) {
+      await reply(
+        _errorFrame(
+          id: id,
+          code: _internalErrorCode,
+          message: _notRunningMessage,
+        ),
+      );
+      return;
+    }
+    if (method == McpMethod.initialize) _pendingInitialize = line;
+    await reply({'jsonrpc': '2.0', 'id': id, 'result': result});
+  }
+
   final endpoint = await _loadEndpoint(endpointPath);
   if (endpoint == null) {
-    await reply(
-      _errorFrame(
-        id: id,
-        code: _internalErrorCode,
-        message: _notRunningMessage,
-      ),
-    );
+    await replyOffline();
     return;
   }
 
   _HttpResult result;
   try {
+    await _replayInitialize(endpoint, method);
     result = await _postToBridge(endpoint, line);
   } catch (e) {
     // Connection refused (app not running / not listening yet), timed out,
@@ -200,17 +223,45 @@ Future<void> _handleLine(String line, String endpointPath) async {
     // meantime (an exited bridge gets marked permanently dead by most
     // clients).
     stderr.writeln('shellvibe-mcp: request to ShellVibe failed: $e');
-    await reply(
-      _errorFrame(
-        id: id,
-        code: _internalErrorCode,
-        message: _notRunningMessage,
-      ),
-    );
+    await replyOffline();
     return;
   }
 
   await reply(_frameFromHttpResult(id: id, result: result));
+}
+
+/// What the bridge answers itself for [method] while the app is not running,
+/// from the same catalog the app serves; null for anything that needs the app.
+Map<String, Object?>? _offlineResult(Object? method) => switch (method) {
+  McpMethod.initialize => McpInitializeResult(
+    serverInfo: kMcpServerInfo,
+    instructions: kMcpServerInstructions,
+  ).toJson(),
+  McpMethod.toolsList => {
+    'tools': [for (final tool in kMcpToolCatalog) tool.toJson()],
+  },
+  McpMethod.ping => const <String, Object?>{},
+  _ => null,
+};
+
+/// An `initialize` answered while the app was not running. The app has not
+/// seen it, and it carries the agent's name the app shows in its approval
+/// windows and audit log.
+String? _pendingInitialize;
+
+/// Sends the app the [_pendingInitialize] before the first request it gets,
+/// once it is reachable. A new `initialize` replaces it instead.
+Future<void> _replayInitialize(_Endpoint endpoint, Object? method) async {
+  final pending = _pendingInitialize;
+  if (pending == null) return;
+  _pendingInitialize = null;
+  if (method == McpMethod.initialize) return;
+  try {
+    await _postToBridge(endpoint, pending);
+  } catch (_) {
+    _pendingInitialize = pending;
+    rethrow;
+  }
 }
 
 /// Turns a completed HTTP response into the JSON-RPC frame to relay.
