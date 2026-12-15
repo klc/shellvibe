@@ -204,7 +204,10 @@ const List<McpToolDefinition> kMcpToolCatalog = [
         'this tool never prompts the user itself, request access first. The '
         'returned session stays open (and visible to the user in a read-only '
         'terminal tab) until close_session, an idle timeout, or the MCP '
-        'connection drops; use the returned sessionId with run_command.',
+        'connection drops; use the returned sessionId with run_command. To '
+        'work as another user (`sudo -iu deploy`, `su - app`), pass runAs '
+        'instead of switching inside the session: a nested shell started '
+        'with run_command exits at once and does not persist.',
     inputSchema: {
       'type': 'object',
       'properties': {
@@ -213,6 +216,16 @@ const List<McpToolDefinition> kMcpToolCatalog = [
           'description':
               'The opaque id of the host to connect to, as returned by '
               'list_hosts or request_host_access.',
+        },
+        'runAs': {
+          'type': 'string',
+          'description':
+              'Optional user every command in this session runs as, in their '
+              'home directory, through passwordless sudo on the host '
+              '(`sudo -n -u <user>`). Not allowed in readonly mode. Opening '
+              'the session asks the user, like a sudo command; in it, reads '
+              'run freely and anything else is confirmed. File transfers '
+              'still use the SSH login user. Omit to stay the login user.',
         },
       },
       'required': ['hostId'],

@@ -24,6 +24,9 @@ class McpSession {
   final String connectionScopeId;
   final String hostLabel;
 
+  /// The user the shell runs as, or null for the SSH login user.
+  final String? runAs;
+
   /// Id of the read-only terminal tab this session surfaces as, once one has
   /// been registered. Null until the tab exists.
   String? tabId;
@@ -49,6 +52,7 @@ class McpSession {
     required this.clientId,
     required this.connectionScopeId,
     required this.hostLabel,
+    this.runAs,
     this.tabId,
     required this.connection,
     required this.shell,
@@ -122,6 +126,7 @@ class McpSessionPool {
     required String clientName,
     required String mode,
     required HostModel host,
+    String? runAs,
   }) async {
     if (sessionsForClient(clientId).length >= maxSessionsPerClient) {
       throw McpToolException(
@@ -140,7 +145,9 @@ class McpSessionPool {
     // [PersistentShellSession.initialize].
     Future<ShellChannel> openPtylessShell() async {
       final session = await connection.target.openExec(
-        PersistentShellSession.remoteCommand,
+        runAs == null
+            ? PersistentShellSession.remoteCommand
+            : PersistentShellSession.remoteCommandAs(runAs),
       );
       return SshShellChannel(session);
     }
@@ -154,9 +161,21 @@ class McpSessionPool {
         outputCapBytes: outputCapBytes,
       );
       await shell.initialize();
-    } catch (_) {
+    } catch (e) {
       await shell?.close();
       await connection.close();
+      // A refused `sudo -n` ends the channel before the shell ever answers,
+      // which reads as an unresponsive shell unless said here.
+      if (runAs != null &&
+          e is McpToolException &&
+          e.code == McpErrorCode.shellUnsupported) {
+        throw McpToolException(
+          McpErrorCode.shellUnsupported,
+          'Could not start a shell as "$runAs". runAs needs passwordless '
+          'sudo for the login user (`sudo -n -u $runAs` must work without a '
+          'password or a terminal). Open a session without runAs instead.',
+        );
+      }
       rethrow;
     }
 
@@ -168,6 +187,7 @@ class McpSessionPool {
       clientId: clientId,
       connectionScopeId: connectionScopeId,
       hostLabel: host.label,
+      runAs: runAs,
       connection: connection,
       shell: shell,
       openedAt: now,
@@ -196,7 +216,7 @@ class McpSessionPool {
         hostLabel: host.label,
         cwd: shell.cwd,
         clientName: clientName,
-        mode: mode,
+        mode: runAs == null ? mode : '$mode, as $runAs',
         onUserClosed: () => close(sessionId),
       );
     } catch (_) {}

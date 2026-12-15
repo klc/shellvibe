@@ -171,6 +171,56 @@ void main() {
       });
     }
   });
+
+  // `runAs`: the exec request goes through `sudo`. A stand-in `sudo` drops
+  // its options and runs the rest with the target user's HOME, which is what
+  // `sudo -H -u` changes as far as the shell protocol can tell.
+  test(
+    'a runAs session starts in the user\'s home and keeps it on reopen',
+    () async {
+      final dir = await Directory.systemTemp.createTemp('shell_runas');
+      addTearDown(() => dir.delete(recursive: true));
+      final bin = Directory('${dir.path}/bin')..createSync();
+      final home = Directory('${dir.path}/deploy')..createSync();
+      final sudo = File('${bin.path}/sudo')
+        ..writeAsStringSync(
+          '#!/bin/sh\n'
+          'while [ "\$1" != "--" ]; do\n'
+          '  [ "\$1" = "-u" ] && SV_RUN_AS=\$2 && export SV_RUN_AS\n'
+          '  shift\n'
+          'done\n'
+          'shift\n'
+          'HOME=${home.path}; export HOME\n'
+          'exec "\$@"\n',
+        );
+      Process.runSync('chmod', ['+x', sudo.path]);
+
+      Future<ShellChannel> open() async => _ProcessShellChannel(
+        await Process.start(
+          '/bin/sh',
+          ['-c', PersistentShellSession.remoteCommandAs('deploy')],
+          environment: {'PATH': '${bin.path}:${Platform.environment['PATH']}'},
+        ),
+      );
+      final session = PersistentShellSession(
+        channel: await open(),
+        reopen: open,
+      );
+      addTearDown(session.close);
+      await session.initialize();
+
+      const timeout = Duration(seconds: 20);
+      expect(session.cwd, home.resolveSymbolicLinksSync());
+      final who = await session.run(r'echo "$SV_RUN_AS"', timeout: timeout);
+      expect(who.stdout, 'deploy\n');
+
+      // The shell ending reopens it through the same exec request.
+      final ended = await session.run('exit 0', timeout: timeout);
+      expect(ended.sessionReset, isTrue);
+      final again = await session.run(r'echo "$SV_RUN_AS"', timeout: timeout);
+      expect(again.stdout, 'deploy\n');
+    },
+  );
 }
 
 String? _which(String name) {

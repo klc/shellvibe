@@ -68,6 +68,7 @@ void main() {
     String clientId = 'client-1',
     Set<String> hostGroupIds = const {},
     String? connectionScopeId,
+    String? runAs,
   }) => CommandContext(
     command: command,
     cwd: cwd,
@@ -76,6 +77,7 @@ void main() {
     clientId: clientId,
     hostGroupIds: hostGroupIds,
     connectionScopeId: connectionScopeId,
+    runAs: runAs,
   );
 
   Future<void> grant({
@@ -675,5 +677,101 @@ void main() {
         }
       });
     }
+  });
+
+  group('a session running as another user (runAs)', () {
+    Future<PolicyAction> actionOf(String command, McpAccessMode mode) async =>
+        (await engine.evaluate(
+          ctx(command: command, mode: mode, runAs: 'deploy'),
+          workspaceId: 'default',
+        )).action;
+
+    test('reads still run without asking', () async {
+      expect(
+        await actionOf('ls -la', McpAccessMode.guarded),
+        PolicyAction.allow,
+      );
+      expect(
+        await actionOf('ls -la', McpAccessMode.autonomous),
+        PolicyAction.allow,
+      );
+    });
+
+    test('anything else is asked about, even in autonomous mode', () async {
+      expect(
+        await actionOf('systemctl restart nginx', McpAccessMode.autonomous),
+        PolicyAction.confirm,
+      );
+      // Stricter categories keep their own, stricter answer.
+      expect(
+        await actionOf('eval "\$X"', McpAccessMode.guarded),
+        PolicyAction.deny,
+      );
+    });
+
+    test(
+      'readonly mode refuses everything, reads and rules included',
+      () async {
+        await dao
+            .into(dao.mcpPolicyRules)
+            .insert(
+              McpPolicyRulesCompanion.insert(
+                id: 'allow-all',
+                workspaceId: 'default',
+                scopeType: 'global',
+                matchType: 'regex',
+                pattern: '.*',
+                action: 'allow',
+                priority: 0,
+                createdAt: DateTime.now(),
+              ),
+            );
+        expect(
+          await actionOf('ls -la', McpAccessMode.readonly),
+          PolicyAction.deny,
+        );
+      },
+    );
+
+    test(
+      'an approval given for the login user does not answer for it',
+      () async {
+        await approvalRepo.remember(
+          clientId: 'client-1',
+          hostId: 'host-1',
+          cwd: '/tmp',
+          command: 'systemctl restart nginx',
+          scope: ApprovalScope.always,
+        );
+        expect(
+          await actionOf('systemctl restart nginx', McpAccessMode.guarded),
+          PolicyAction.confirm,
+        );
+
+        await approvalRepo.remember(
+          clientId: 'client-1',
+          hostId: 'host-1',
+          cwd: '/tmp',
+          command: ctx(
+            command: 'systemctl restart nginx',
+            runAs: 'deploy',
+          ).approvalCommand,
+          scope: ApprovalScope.always,
+        );
+        expect(
+          await actionOf('systemctl restart nginx', McpAccessMode.guarded),
+          PolicyAction.allow,
+        );
+      },
+    );
+
+    test('the switch itself is a privilege command', () async {
+      final decision = await engine.evaluate(
+        ctx(command: 'sudo -u deploy -s'),
+        workspaceId: 'default',
+      );
+      expect(decision.category, RiskCategory.privilege);
+      expect(decision.action, PolicyAction.confirm);
+    });
   });
 }

@@ -4,6 +4,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shellvibe/features/hosts/data/repositories/hosts_repository.dart';
 import 'package:shellvibe/features/mcp/data/mcp_host_connector.dart';
 import 'package:shellvibe/features/mcp/data/mcp_session_pool.dart';
+import 'package:shellvibe/core/mcp/mcp_errors.dart';
+import 'package:shellvibe/features/mcp/data/repositories/mcp_approval_repository.dart';
 import 'package:shellvibe/features/mcp/data/repositories/mcp_audit_repository.dart';
 import 'package:shellvibe/features/mcp/data/repositories/mcp_grant_repository.dart';
 import 'package:shellvibe/features/mcp/data/tools/discovery_tools.dart';
@@ -12,6 +14,7 @@ import 'package:shellvibe/features/mcp/data/tools/session_tools.dart';
 import 'package:shellvibe/features/mcp/domain/models/mcp_enums.dart';
 import 'package:shellvibe/features/mcp/domain/models/mcp_models.dart';
 import 'package:shellvibe/features/mcp/domain/services/approval_coordinator.dart';
+import 'package:shellvibe/features/mcp/domain/services/policy_engine.dart';
 import 'package:shellvibe/shared/database/app_database.dart';
 
 /// Fails every connection attempt.
@@ -59,6 +62,24 @@ class _ApproveAs extends ApprovalCoordinator {
       ],
       denied: const [],
     );
+  }
+}
+
+/// Answers every command approval with [approved], recording what it was
+/// asked.
+class _AnswerCommands extends ApprovalCoordinator {
+  _AnswerCommands({required this.approved});
+
+  final bool approved;
+  final requests = <CommandApprovalRequest>[];
+
+  @override
+  Future<ApprovalDecision> requestCommandApproval(
+    CommandApprovalRequest request, {
+    Duration timeout = const Duration(seconds: 120),
+  }) async {
+    requests.add(request);
+    return ApprovalDecision(approved: approved);
   }
 }
 
@@ -170,13 +191,94 @@ void main() {
       addTearDown(pool.dispose);
     });
 
-    OpenSessionTool openTool() => OpenSessionTool(
-      sessionPool: pool,
-      hostsRepository: HostsRepository(hostsDao: db.hostsDao),
-      hostsDao: db.hostsDao,
-      grantRepository: grants,
-      auditRepository: audit,
-    );
+    OpenSessionTool openTool([ApprovalCoordinator? coordinator]) =>
+        OpenSessionTool(
+          sessionPool: pool,
+          hostsRepository: HostsRepository(hostsDao: db.hostsDao),
+          hostsDao: db.hostsDao,
+          grantRepository: grants,
+          approvalRepository: McpApprovalRepository(db.mcpDao),
+          auditRepository: audit,
+          policyEngine: PolicyEngine(
+            approvals: McpApprovalRepository(db.mcpDao),
+            dao: db.mcpDao,
+          ),
+          approvalCoordinator: coordinator ?? _AnswerCommands(approved: false),
+        );
+
+    Future<void> grantAt(McpAccessMode mode) async {
+      await grants.grant(clientId: 'client-1', hostId: 'host-a', mode: mode);
+      await (db.update(db.hosts)..where((h) => h.id.equals('host-a'))).write(
+        const HostsCompanion(mcpDefaultMode: Value('autonomous')),
+      );
+    }
+
+    test('runAs must be a plain user name', () async {
+      await grantAt(McpAccessMode.guarded);
+      final coordinator = _AnswerCommands(approved: true);
+
+      await expectLater(
+        openTool(
+          coordinator,
+        ).execute(ctx, {'hostId': 'host-a', 'runAs': 'root; rm -rf /'}),
+        throwsA(isA<McpToolException>()),
+      );
+      expect(coordinator.requests, isEmpty);
+    });
+
+    test('runAs is refused in readonly mode without asking', () async {
+      await grantAt(McpAccessMode.readonly);
+      final coordinator = _AnswerCommands(approved: true);
+
+      await expectLater(
+        openTool(
+          coordinator,
+        ).execute(ctx, {'hostId': 'host-a', 'runAs': 'deploy'}),
+        throwsA(
+          isA<McpToolException>().having(
+            (e) => e.code,
+            'code',
+            McpErrorCode.policyDenied,
+          ),
+        ),
+      );
+      expect(coordinator.requests, isEmpty);
+      expect(await auditedDecisions('open_session'), {'host-a': 'denied'});
+    });
+
+    test('runAs asks the user, and a "no" opens nothing', () async {
+      await grantAt(McpAccessMode.guarded);
+      final coordinator = _AnswerCommands(approved: false);
+
+      await expectLater(
+        openTool(
+          coordinator,
+        ).execute(ctx, {'hostId': 'host-a', 'runAs': 'deploy'}),
+        throwsA(
+          isA<McpToolException>().having(
+            (e) => e.code,
+            'code',
+            McpErrorCode.policyDenied,
+          ),
+        ),
+      );
+      expect(coordinator.requests.single.command, 'sudo -u deploy -s');
+      expect(coordinator.requests.single.category, RiskCategory.privilege);
+      expect(await auditedDecisions('open_session'), {'host-a': 'denied'});
+    });
+
+    test('an approved runAs goes on to connect', () async {
+      await grantAt(McpAccessMode.guarded);
+
+      await expectLater(
+        openTool(
+          _AnswerCommands(approved: true),
+        ).execute(ctx, {'hostId': 'host-a', 'runAs': 'deploy'}),
+        throwsA(anything),
+      );
+      // _NoConnector fails the dial: the error row proves it got that far.
+      expect(await auditedDecisions('open_session'), {'host-a': 'error'});
+    });
 
     test('a session without a grant is audited as auto-denied', () async {
       await expectLater(

@@ -71,6 +71,19 @@ class PolicyEngine {
       );
     }
 
+    // A session running as another user is held to read only by refusing
+    // everything: read only never runs anything as another user, and no
+    // rule may say otherwise.
+    if (ctx.runAs != null && mode == McpAccessMode.readonly) {
+      return PolicyDecision(
+        action: PolicyAction.deny,
+        category: RiskCategory.privilege,
+        message:
+            'This session runs as "${ctx.runAs}", which readonly mode does '
+            'not allow. Open a session without runAs.',
+      );
+    }
+
     // 3. User-defined policy rules, ascending priority, first match wins.
     final rules = await dao.getPolicyRulesForWorkspace(workspaceId);
     final ruleAction = _matchUserRule(rules, ctx);
@@ -90,7 +103,7 @@ class PolicyEngine {
           clientId: ctx.clientId,
           hostId: ctx.hostId,
           cwd: ctx.cwd,
-          command: ctx.command,
+          command: ctx.approvalCommand,
           connectionScopeId: ctx.connectionScopeId,
           now: now,
         );
@@ -108,12 +121,39 @@ class PolicyEngine {
     // 5 & 6. (category × mode) matrix.
     return _finish(
       PolicyDecision(
-        action: _matrixAction(classification.category, mode),
+        action: _runAsFloor(
+          _matrixAction(classification.category, mode),
+          classification.category,
+          ctx,
+        ),
         category: classification.category,
       ),
       ctx,
     );
   }
+
+  /// In a session running as another user, anything but a plain read gets
+  /// at least the answer the same command behind `sudo` would: the user
+  /// approved the switch once, not everything the agent then does as that
+  /// user, and `sudo` stays a human's call even in autonomous mode.
+  PolicyAction _runAsFloor(
+    PolicyAction action,
+    RiskCategory category,
+    CommandContext ctx,
+  ) {
+    if (ctx.runAs == null || category == RiskCategory.readonlySafe) {
+      return action;
+    }
+    final floor = _matrixAction(RiskCategory.privilege, ctx.mode);
+    return _strictness(floor) > _strictness(action) ? floor : action;
+  }
+
+  static int _strictness(PolicyAction action) => switch (action) {
+    PolicyAction.allow => 0,
+    PolicyAction.confirm => 1,
+    PolicyAction.deny => 2,
+    PolicyAction.rejectInteractive => 3,
+  };
 
   /// Whether an approval for this category may be remembered at all —
   /// independent of which [ApprovalScope] the user picks in the dialog.

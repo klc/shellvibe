@@ -2,9 +2,13 @@ import '../../../../core/mcp/mcp_protocol.dart';
 import '../../../../core/mcp/mcp_tool_catalog.dart';
 import '../../../../shared/database/daos/hosts_dao.dart';
 import '../../../hosts/data/repositories/hosts_repository.dart';
+import '../../../hosts/domain/models/host_model.dart';
 import '../../domain/models/mcp_enums.dart';
 import '../../domain/models/mcp_models.dart';
+import '../../domain/services/approval_coordinator.dart';
+import '../../domain/services/policy_engine.dart';
 import '../mcp_session_pool.dart';
+import '../repositories/mcp_approval_repository.dart';
 import '../repositories/mcp_audit_repository.dart';
 import '../repositories/mcp_grant_repository.dart';
 import 'mcp_tool_handler.dart';
@@ -23,15 +27,25 @@ class OpenSessionTool with McpArgReaders implements McpToolHandler {
   final HostsRepository hostsRepository;
   final HostsDao hostsDao;
   final McpGrantRepository grantRepository;
+  final McpApprovalRepository approvalRepository;
   final McpAuditRepository auditRepository;
+  final PolicyEngine policyEngine;
+  final ApprovalCoordinator approvalCoordinator;
 
   const OpenSessionTool({
     required this.sessionPool,
     required this.hostsRepository,
     required this.hostsDao,
     required this.grantRepository,
+    required this.approvalRepository,
     required this.auditRepository,
+    required this.policyEngine,
+    required this.approvalCoordinator,
   });
+
+  /// A plain POSIX-style user name. It goes into the exec request unquoted
+  /// (see [PersistentShellSession.remoteCommandAs]), so nothing else passes.
+  static final _userName = RegExp(r'^[A-Za-z_][A-Za-z0-9_.-]{0,31}$');
 
   @override
   String get name => 'open_session';
@@ -42,6 +56,14 @@ class OpenSessionTool with McpArgReaders implements McpToolHandler {
   @override
   Future<Object?> execute(McpToolContext ctx, Map<String, Object?> args) async {
     final hostId = requireString(args, 'hostId');
+    final runAs = optionalString(args, 'runAs');
+    if (runAs != null && !_userName.hasMatch(runAs)) {
+      throw McpToolException(
+        McpErrorCode.internal,
+        'Argument "runAs" must be a plain user name (letters, digits, '
+        '"_", "." or "-", not starting with a digit, "." or "-").',
+      );
+    }
 
     final mode = await grantRepository.effectiveMode(
       ctx.clientId,
@@ -72,44 +94,147 @@ class OpenSessionTool with McpArgReaders implements McpToolHandler {
       );
     }
 
+    final effectiveMode = mode.atMost(
+      McpAccessMode.fromName(row.mcpDefaultMode),
+    );
+    var decision = AuditDecision.allowed;
+    if (runAs != null) {
+      decision = await _approveRunAs(ctx, host, effectiveMode, runAs);
+    }
+
     final McpSession session;
     try {
       session = await sessionPool.open(
         clientId: ctx.clientId,
         connectionScopeId: ctx.connectionScopeId,
         clientName: ctx.clientName,
-        mode: mode.atMost(McpAccessMode.fromName(row.mcpDefaultMode)).name,
+        mode: effectiveMode.name,
         host: host,
+        runAs: runAs,
       );
     } catch (_) {
-      await _audit(ctx, hostId, host.label, AuditDecision.error);
+      await _audit(ctx, hostId, host.label, AuditDecision.error, runAs: runAs);
       rethrow;
+    }
+
+    // `uname -a` / `echo $0` / `id -un` are run unquoted-literal on purpose
+    // (not passed through the agent's own command path): they are fixed
+    // diagnostic probes, not agent input, so there is nothing here for the
+    // policy engine to evaluate — every open session gets exactly these
+    // reads regardless of host mode.
+    final uname = await session.shell.run('uname -a');
+    final shell = await session.shell.run(r'echo $0');
+    final user = (await session.shell.run('id -un')).stdout.trim();
+    session.lastActivityAt = DateTime.now();
+
+    // The policy treats every command here as running as [runAs]; a shell
+    // that came up as anyone else must not be handed out.
+    if (runAs != null && user != runAs) {
+      await sessionPool.close(session.sessionId, reason: 'wrong user');
+      await _audit(ctx, hostId, host.label, AuditDecision.error, runAs: runAs);
+      throw McpToolException(
+        McpErrorCode.shellUnsupported,
+        'The shell came up as "$user" instead of "$runAs", so the session '
+        'was closed.',
+      );
     }
     await _audit(
       ctx,
       hostId,
       host.label,
-      AuditDecision.allowed,
+      decision,
       sessionId: session.sessionId,
+      runAs: runAs,
     );
-
-    // `uname -a` / `echo $0` are run unquoted-literal on purpose (not passed
-    // through the agent's own command path): they are fixed diagnostic
-    // probes, not agent input, so there is nothing here for the policy
-    // engine to evaluate — every open session gets exactly these two reads
-    // regardless of host mode.
-    final uname = await session.shell.run('uname -a');
-    final shell = await session.shell.run(r'echo $0');
-    session.lastActivityAt = DateTime.now();
 
     return {
       'sessionId': session.sessionId,
       'cwd': session.shell.cwd,
       'shell': shell.stdout.trim(),
       'uname': uname.stdout.trim(),
+      'user': user,
       'mode': mode.name,
       'tabId': session.tabId,
     };
+  }
+
+  /// Puts the switch to [runAs] through the policy as the `sudo` command it
+  /// amounts to, and asks the user when the policy says so. Returns how it
+  /// was decided; throws when it was refused.
+  Future<AuditDecision> _approveRunAs(
+    McpToolContext ctx,
+    HostModel host,
+    McpAccessMode mode,
+    String runAs,
+  ) async {
+    final command = 'sudo -u $runAs -s';
+    final policy = await policyEngine.evaluate(
+      CommandContext(
+        command: command,
+        cwd: '',
+        mode: mode,
+        hostId: host.id,
+        clientId: ctx.clientId,
+        hostGroupIds: (await hostsDao.getMembershipsForHost(
+          host.id,
+        )).map((m) => m.groupId).toSet(),
+        connectionScopeId: ctx.connectionScopeId,
+      ),
+      workspaceId: ctx.workspaceId,
+    );
+
+    Future<Never> refuse(String message) async {
+      await _audit(
+        ctx,
+        host.id,
+        host.label,
+        AuditDecision.denied,
+        runAs: runAs,
+      );
+      throw McpToolException(
+        McpErrorCode.policyDenied,
+        message,
+        details: {'category': policy.category.wireName},
+      );
+    }
+
+    switch (policy.action) {
+      case PolicyAction.allow:
+        return AuditDecision.allowed;
+      case PolicyAction.deny:
+      case PolicyAction.rejectInteractive:
+        return refuse(
+          'Opening a session as "$runAs" was refused in ${mode.name} mode.',
+        );
+      case PolicyAction.confirm:
+        final approval = await approvalCoordinator.requestCommandApproval(
+          CommandApprovalRequest(
+            clientId: ctx.clientId,
+            clientName: ctx.clientName,
+            hostId: host.id,
+            hostLabel: host.label,
+            command: command,
+            cwd: '',
+            category: policy.category,
+            canRemember: policyEngine.canRemember(policy.category),
+            description: 'Open a session where every command runs as "$runAs".',
+          ),
+        );
+        if (!approval.approved) {
+          return refuse('The user declined to open a session as "$runAs".');
+        }
+        if (approval.scope != ApprovalScope.once) {
+          await approvalRepository.remember(
+            clientId: ctx.clientId,
+            hostId: host.id,
+            cwd: '',
+            command: command,
+            scope: approval.scope,
+            connectionScopeId: ctx.connectionScopeId,
+          );
+        }
+        return AuditDecision.confirmed;
+    }
   }
 
   Future<void> _audit(
@@ -118,6 +243,7 @@ class OpenSessionTool with McpArgReaders implements McpToolHandler {
     String? hostLabel,
     AuditDecision decision, {
     String? sessionId,
+    String? runAs,
   }) => auditRepository.record(
     clientId: ctx.clientId,
     clientName: ctx.clientName,
@@ -125,8 +251,9 @@ class OpenSessionTool with McpArgReaders implements McpToolHandler {
     hostId: hostId,
     hostLabel: hostLabel,
     tool: name,
-    args: {'sessionId': ?sessionId},
+    args: {'sessionId': ?sessionId, 'runAs': ?runAs},
     decision: decision,
+    category: runAs == null ? null : RiskCategory.privilege,
   );
 }
 
@@ -155,6 +282,7 @@ class ListSessionsTool implements McpToolHandler {
             'sessionId': session.sessionId,
             'hostId': session.hostId,
             'hostLabel': session.hostLabel,
+            'runAs': ?session.runAs,
             'cwd': session.shell.cwd,
             'openedAt': session.openedAt.toUtc().toIso8601String(),
             'busy': session.busy,

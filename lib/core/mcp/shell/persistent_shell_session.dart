@@ -129,6 +129,20 @@ class PersistentShellSession {
       '/bin/sh -c \'case "\${SHELL##*/}" in ""|csh|tcsh) exec /bin/sh;; esac; '
       'exec "\$SHELL" -l -c "exec /bin/sh"\'';
 
+  /// [remoteCommand] for a shell running as [user] instead of the login
+  /// user, through passwordless `sudo` (`-n` fails at once rather than
+  /// waiting on a password prompt nobody can answer here).
+  ///
+  /// The switch is in the exec request itself, not a line written to the
+  /// shell: dash reads stdin in blocks, so lines written after an `exec sudo`
+  /// line could be swallowed by the shell being replaced (see [initialize]),
+  /// and a reopened channel would come back as the login user. `/bin/sh -l`
+  /// rather than the user's own login shell, because service users
+  /// (`www-data`) usually have `nologin` there. [user] must already be
+  /// validated as a plain user name; it is not quoted.
+  static String remoteCommandAs(String user) =>
+      'sudo -n -H -u $user -- /bin/sh -c \'cd 2>/dev/null; exec /bin/sh -l\'';
+
   static const _kMaxTimeout = Duration(seconds: 600);
   static const _kRecoveryWait = Duration(seconds: 3);
   static const _kProbeTimeout = Duration(seconds: 10);

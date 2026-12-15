@@ -148,7 +148,10 @@ McpToolRegistry mcpToolRegistry(Ref ref) {
       hostsRepository: hostsRepository,
       hostsDao: hostsDao,
       grantRepository: grantRepository,
+      approvalRepository: approvalRepository,
       auditRepository: auditRepository,
+      policyEngine: policyEngine,
+      approvalCoordinator: approvalCoordinator,
     ),
     ListSessionsTool(sessionPool: sessionPool),
     CloseSessionTool(
