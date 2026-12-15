@@ -86,6 +86,10 @@ class CommandContext {
   /// only answers for the connection that recorded it.
   final String? connectionScopeId;
 
+  /// The user the session's shell runs as (`open_session`'s `runAs`), or
+  /// null for the SSH login user.
+  final String? runAs;
+
   const CommandContext({
     required this.command,
     required this.cwd,
@@ -94,7 +98,14 @@ class CommandContext {
     required this.clientId,
     this.hostGroupIds = const {},
     this.connectionScopeId,
+    this.runAs,
   });
+
+  /// What a remembered approval is stored and looked up under, and what the
+  /// approval window shows: the command as it effectively runs, so a "yes"
+  /// given for the login user never answers for another one.
+  String get approvalCommand =>
+      runAs == null ? command : 'sudo -u $runAs -- $command';
 }
 
 /// One host in an agent's access request, as answered by the user.

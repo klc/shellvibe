@@ -148,6 +148,7 @@ class RunCommandTool with McpArgReaders implements McpToolHandler {
       clientId: ctx.clientId,
       hostGroupIds: memberships.map((m) => m.groupId).toSet(),
       connectionScopeId: ctx.connectionScopeId,
+      runAs: session.runAs,
     );
 
     final decision = await policyEngine.evaluate(
@@ -199,7 +200,7 @@ class RunCommandTool with McpArgReaders implements McpToolHandler {
           clientName: ctx.clientName,
           hostId: session.hostId,
           hostLabel: session.hostLabel,
-          command: command,
+          command: commandContext.approvalCommand,
           cwd: cwd,
           category: decision.category,
           canRemember: policyEngine.canRemember(decision.category),
@@ -230,7 +231,7 @@ class RunCommandTool with McpArgReaders implements McpToolHandler {
             clientId: ctx.clientId,
             hostId: session.hostId,
             cwd: cwd,
-            command: command,
+            command: commandContext.approvalCommand,
             scope: approval.scope,
             connectionScopeId: ctx.connectionScopeId,
           );
@@ -382,6 +383,7 @@ class RunCommandTool with McpArgReaders implements McpToolHandler {
         'command': redactedCommand,
         'timeoutSeconds': timeoutSeconds,
         'description': ?redactedDescription,
+        'runAs': ?session.runAs,
       },
       decision: decision,
       category: category,
