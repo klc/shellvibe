@@ -114,4 +114,4 @@ final class McpToolRegistryProvider
   }
 }
 
-String _$mcpToolRegistryHash() => r'ed320a803167329dea6847a417f249d714d3b12a';
+String _$mcpToolRegistryHash() => r'16e6ecd498c9258093e2ca1ec58fb5a0f3455213';
