@@ -8,3 +8,11 @@ In repositories indexed by CodeGraph (a `.codegraph/` directory exists at the re
 
 If there is no `.codegraph/` directory, skip CodeGraph entirely — indexing is the user's decision.
 <!-- CODEGRAPH_END -->
+
+## Generated sources
+
+CI runs `dart run build_runner build && git diff --exit-code` and fails on any
+stale `*.g.dart` file. Riverpod providers carry a hash of the source they read,
+so changing a `@riverpod` function or anything it reads (for example adding a
+dependency to a provider) changes its `.g.dart` too. Before every commit that
+touches `lib/`, run `dart run build_runner build` and commit whatever it changes.
