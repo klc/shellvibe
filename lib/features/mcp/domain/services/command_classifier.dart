@@ -244,20 +244,24 @@ class CommandClassifier {
   // ---------------------------------------------------------------------
 
   _SegmentResult _classifySegment(String segment) {
+    // The risky checks read the command the shell actually runs; the
+    // readonlySafe whitelist keeps the raw segment, so `env ls` or `/tmp/ls`
+    // is not `ls`.
+    final s = _runCommand(segment);
     // Interactive goes first: `sudo vim x` or `less .env` must be refused as
     // interactive (it cannot run on a PTY-less channel at all) rather than
     // surfaced as a privilege/secret prompt that then hangs if approved.
-    return _checkInteractive(segment) ??
-        _checkPrivilege(segment) ??
-        _checkSecretRead(segment) ??
-        _checkDestructiveFs(segment) ??
-        _checkServiceControl(segment) ??
-        _checkPackage(segment) ??
-        _checkIdentityPerm(segment) ??
-        _checkNetworkFw(segment) ??
-        _checkDatabase(segment) ??
-        _checkVcs(segment) ??
-        _checkContainer(segment) ??
+    return _checkInteractive(s) ??
+        _checkPrivilege(s) ??
+        _checkSecretRead(s, segment) ??
+        _checkDestructiveFs(s) ??
+        _checkServiceControl(s) ??
+        _checkPackage(s) ??
+        _checkIdentityPerm(s) ??
+        _checkNetworkFw(s) ??
+        _checkDatabase(s) ??
+        _checkVcs(s) ??
+        _checkContainer(s) ??
         _checkRedirect(segment) ??
         _checkReadonlySafe(segment) ??
         const _SegmentResult(
@@ -266,6 +270,31 @@ class CommandClassifier {
               'command not recognized by any known pattern; treated as '
               'risky by default',
         );
+  }
+
+  static final RegExp _quoteOrEscape = RegExp(r'''['"\\]''');
+
+  /// What sits in front of the command word without changing what runs: a
+  /// shell keyword, a wrapper with its flags and numbers (`nice -n 10`,
+  /// `timeout 5`) or a `VAR=value` assignment.
+  static final RegExp _leadNoise = RegExp(
+    r'^\s*(?:[({!]|(?:then|do|else|elif|env|exec|command|builtin|nohup|time|'
+    r'nice|timeout|xargs)(?=\s|$)|-\S*|\d+(?:\.\d+)?[smhd]?(?=\s|$)|'
+    r'[A-Za-z_]\w*=\S*)\s*',
+  );
+  static final RegExp _commandDir = RegExp(r'^(?:[^\s/]*/)+');
+
+  /// [segment] with quotes and backslashes removed and [_leadNoise] and the
+  /// command word's directory stripped: `FOO=1 /bin/rm` is `rm`.
+  // ponytail: a wrapper option that takes a value (`env -u VAR rm`,
+  // `timeout -s KILL 5 rm`) leaves the value as the command word.
+  static String _runCommand(String segment) {
+    var s = segment.replaceAll(_quoteOrEscape, '');
+    for (;;) {
+      final next = s.replaceFirst(_leadNoise, '').replaceFirst(_commandDir, '');
+      if (next == s) return s;
+      s = next;
+    }
   }
 
   // -- privilege ----------------------------------------------------------
@@ -326,8 +355,29 @@ class CommandClassifier {
     r'|\.aws/credentials\b'
     r'|\.netrc\b'
     r'|\.pgpass\b'
-    r'|\.git-credentials\b',
+    r'|\.git-credentials\b'
+    r'|/proc/[^/\s]+/environ\b'
+    r'|\.kube/config\b'
+    r'|\.docker/config\.json\b'
+    r'|\.npmrc\b'
+    r'|\.pypirc\b'
+    r'|\.(?:bash|zsh)_history\b',
     caseSensitive: false,
+  );
+
+  /// Commands that name a path without printing what is in it, so a
+  /// credential path among their arguments is not a read.
+  static final RegExp _namesPathOnly = RegExp(
+    r'^\s*(?:ls|cd|stat|basename|dirname|realpath|pwd|echo|printf|which|'
+    r'type)(?=\s|$)',
+  );
+
+  /// `ps` with the BSD `e` flag prints every process's environment.
+  static final RegExp _psEnvironment = RegExp(
+    r'^\s*ps(?=\s|$).*\s[A-Za-z]*e[A-Za-z]*(?=\s|$)',
+  );
+  static final RegExp _kubectlGetSecret = RegExp(
+    r'^\s*kubectl(?=\s|$).*\sget\s.*\bsecrets?\b',
   );
 
   /// Whether [path] names credential material by the same list
@@ -357,6 +407,13 @@ class CommandClassifier {
     'id_ed25519',
     'x.pem',
     'x.key',
+    'environ',
+    '.kube',
+    '.docker',
+    '.npmrc',
+    '.pypirc',
+    '.bash_history',
+    '.zsh_history',
   ];
 
   /// Whether a glob or brace word in [segment] could expand to one of
@@ -401,15 +458,30 @@ class CommandClassifier {
     return false;
   }
 
-  _SegmentResult? _checkSecretRead(String s) {
-    if (_secretReadCommand.hasMatch(s) &&
-        (_credentialPath.hasMatch(s) || _globMayHitSecret(s))) {
+  /// [s] is the segment as [_runCommand] returns it; [segment] is raw.
+  _SegmentResult? _checkSecretRead(String s, String segment) {
+    // A credential path is a read whatever command it is handed to.
+    if ((_credentialPath.hasMatch(s) && !_namesPathOnly.hasMatch(s)) ||
+        (_secretReadCommand.hasMatch(s) && _globMayHitSecret(s))) {
       return const _SegmentResult(
         RiskCategory.secretRead,
         reason: 'reads a path that typically holds credential material',
       );
     }
-    if (_bareEnvDump.hasMatch(s)) {
+    if (_psEnvironment.hasMatch(s)) {
+      return const _SegmentResult(
+        RiskCategory.secretRead,
+        reason: '`ps e` prints every process environment, secrets included',
+      );
+    }
+    if (_kubectlGetSecret.hasMatch(s)) {
+      return const _SegmentResult(
+        RiskCategory.secretRead,
+        reason: '`kubectl get secret` prints the secret values',
+      );
+    }
+    // `env` is stripped from [s] as a wrapper, so a bare one is only seen raw.
+    if (_bareEnvDump.hasMatch(s) || _bareEnvDump.hasMatch(segment)) {
       return const _SegmentResult(
         RiskCategory.secretRead,
         reason:
@@ -430,9 +502,15 @@ class CommandClassifier {
     caseSensitive: false,
   );
   static final RegExp _htopLead = RegExp(r'^\s*htop\b', caseSensitive: false);
-  static final RegExp _topLead = RegExp(r'^\s*top\b', caseSensitive: false);
+  static final RegExp _topLead = RegExp(
+    r'^\s*top(?=\s|$)',
+    caseSensitive: false,
+  );
   static final RegExp _batchFlag = RegExp(r'-b\b', caseSensitive: false);
-  static final RegExp _tailLead = RegExp(r'^\s*tail\b', caseSensitive: false);
+  static final RegExp _tailLead = RegExp(
+    r'^\s*tail(?=\s|$)',
+    caseSensitive: false,
+  );
   static final RegExp _followFlag = RegExp(
     r'-f\b|--follow\b',
     caseSensitive: false,
@@ -976,14 +1054,20 @@ class CommandClassifier {
   static final RegExp _readonlyLead = RegExp(
     '^\\s*(?:$_readonlyReaders|ls|du|df|ps|free|uptime|uname|id|stat|wc|pwd|'
     'whoami|hostname|date|echo|printf|which|type|cd|seq|tr|basename|dirname|'
-    'realpath)\\b',
+    'realpath)(?=\\s|\$)',
     caseSensitive: false,
   );
   // `sort` and `uniq` read, except for the forms that write a file or run a
   // program: `sort -o`/`--output`/`--compress-program`, and `uniq IN OUT`.
+  // GNU getopt takes any prefix of a long option, so every `--o…`/`--c…` is
+  // refused; it is matched with quotes and backslashes removed.
   // `uniq` is only taken with flags alone, which is how it sits in a pipe.
-  static final RegExp _sortReadonly = RegExp(
-    r'^\s*sort\b(?!.*(?:\s-[a-z]*o|--output|--compress-program))',
+  static final RegExp _sortLead = RegExp(
+    r'^\s*sort(?=\s|$)',
+    caseSensitive: false,
+  );
+  static final RegExp _sortWrites = RegExp(
+    r'\s-[a-z]*o|\s--[oc]',
     caseSensitive: false,
   );
   static final RegExp _uniqReadonly = RegExp(
@@ -994,42 +1078,59 @@ class CommandClassifier {
   // `git commit -am "fix log"` or `kubectl apply -f x # get` matched on the
   // word alone.
   static final RegExp _systemctlStatus = RegExp(
-    r'^\s*systemctl\s+status\b',
+    r'^\s*systemctl\s+status(?=\s|$)',
     caseSensitive: false,
   );
   static final RegExp _journalctlLead = RegExp(
-    r'^\s*journalctl\b',
+    r'^\s*journalctl(?=\s|$)',
     caseSensitive: false,
   );
   static final RegExp _dockerReadonly = RegExp(
-    r'^\s*docker(?:-compose|\s+compose)?\s+(?:ps|logs|inspect)\b',
+    r'^\s*docker(?:-compose|\s+compose)?\s+(?:ps|logs|inspect)(?=\s|$)',
     caseSensitive: false,
   );
   static final RegExp _kubectlReadonly = RegExp(
-    r'^\s*kubectl\s+(?:get|describe|logs)\b',
+    r'^\s*kubectl\s+(?:get|describe|logs)(?=\s|$)',
     caseSensitive: false,
   );
   // `git log`/`git diff --output=FILE` writes a file.
   static final RegExp _gitReadonly = RegExp(
-    r'^\s*git\s+(?:status|log|diff)\b(?!.*--output)',
+    r'^\s*git\s+(?:status|log|diff)(?=\s|$)(?!.*--output)',
     caseSensitive: false,
   );
-  static final RegExp _findLead = RegExp(r'^\s*find\b', caseSensitive: false);
+  static final RegExp _findLead = RegExp(
+    r'^\s*find(?=\s|$)',
+    caseSensitive: false,
+  );
   // find actions that run a program or write a file.
   static final RegExp _findActs = RegExp(
     r'\s-(?:exec|execdir|ok|okdir|delete|fprint0?|fprintf|fls)\b',
   );
-  static final RegExp _sedLead = RegExp(r'^\s*sed\b', caseSensitive: false);
-  // sed scripts that run a command or write a file: the `e` command and the
-  // `s///e` flag, `w`/`W` and the `s///w` flag, or a script read from a file
-  // (`-f`) the classifier never sees. Over-matches a bare ` e ` inside a
-  // substitution, which only costs an approval.
-  static final RegExp _sedActs = RegExp(
-    r'''[\s'";{}/!$0-9][gpiImM0-9]*[ewW](?=[\s'";}]|$)'''
-    r'|\s-[A-Za-z]*f|--file\b',
-  );
+  // sed is readonlySafe only when its script is plainly harmless: line and
+  // regex addresses, `s/…/…/` with no `e`/`w` flag, and commands that print,
+  // delete or move text. Anything else — `e`, `w`, `r`, a script from `-f`,
+  // another delimiter, a variable in the script — stays unclassified.
+  static final RegExp _sedPlain = () {
+    String script(String body, String safe) =>
+        '(?:s/$body/$body/[iImM]*|/$body/[IM]*|[$safe])+';
+    const commands = '0-9,+pdqQnNPDGhHgxlzF=';
+    final word =
+        "(?:'${script(r"(?:[^/\\']|\\[^'])*", '$commands\$!{}\\s~')}'"
+        '|"${script(r'[^/\\"$`]*', '$commands!{}\\s~')}"'
+        '|${script(r'[\w.,:=+^%@-]*', commands)})';
+    const opt =
+        r'-[nErsuz]+|--(?:quiet|silent|regexp-extended|posix|separate|'
+        r'unbuffered|null-data|debug|sandbox)';
+    return RegExp(
+      '^\\s*sed(?:\\s+(?:$opt))*'
+      '(?:(?:\\s+-[nErsuz]*e\\s*$word)+|\\s+$word)'
+      '(?:\\s+[^\\s-]\\S*)*\\s*\$',
+    );
+  }();
 
   _SegmentResult? _checkReadonlySafe(String s) {
+    // Flags are matched with quotes and backslashes removed: `sort '-o' f`.
+    final plain = s.replaceAll(_quoteOrEscape, '');
     // `_topLead`/`_tailLead` batch/non-follow forms fall through to here only
     // because `_checkInteractive` already rejected the interactive forms —
     // by the time we reach this check, a bare `top` or `tail -f` is gone.
@@ -1039,9 +1140,9 @@ class CommandClassifier {
         _dockerReadonly.hasMatch(s) ||
         _kubectlReadonly.hasMatch(s) ||
         _gitReadonly.hasMatch(s) ||
-        (_findLead.hasMatch(s) && !_findActs.hasMatch(s)) ||
-        (_sedLead.hasMatch(s) && !_sedActs.hasMatch(s)) ||
-        _sortReadonly.hasMatch(s) ||
+        (_findLead.hasMatch(s) && !_findActs.hasMatch(plain)) ||
+        _sedPlain.hasMatch(s) ||
+        (_sortLead.hasMatch(s) && !_sortWrites.hasMatch(plain)) ||
         _uniqReadonly.hasMatch(s) ||
         (_topLead.hasMatch(s) && _batchFlag.hasMatch(s)) ||
         _tailLead.hasMatch(s)) {

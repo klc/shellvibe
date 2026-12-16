@@ -173,30 +173,32 @@ class PolicyEngine {
   /// tool established, not from a made-up shell string: the classifier is
   /// never run on a transfer.
   ///
-  /// A credential path on either end is [RiskCategory.secretRead]; an upload
-  /// over an existing remote file is [RiskCategory.destructiveFs]; anything
-  /// else is [RiskCategory.fileTransfer]. Each goes through [_matrixAction],
-  /// with one exception: a plain download asks in readonly instead of being
-  /// denied — and is not simply allowed there either, because unlike `cat`
-  /// through `run_command` the bytes never pass through `OutputRedactor`.
+  /// A credential path on either end is [RiskCategory.secretRead]; a
+  /// transfer over an existing file, remote or local, is
+  /// [RiskCategory.destructiveFs]; anything else is
+  /// [RiskCategory.fileTransfer]. Each goes through [_matrixAction], with one
+  /// exception: a download without a credential path asks in readonly
+  /// instead of being denied — and is not simply allowed there either,
+  /// because unlike `cat` through `run_command` the bytes never pass through
+  /// `OutputRedactor`.
   ///
   /// User policy rules (`McpPolicyRules`) are command-text patterns, so they
   /// are not applied here, and no remembered approval answers a transfer:
   /// the tool asks with `canRemember: false` every time.
   PolicyDecision evaluateTransfer({
     required bool upload,
-    required bool replacesRemoteFile,
+    required bool replacesExisting,
     required bool touchesCredentialPath,
     required McpAccessMode mode,
   }) {
     final category = touchesCredentialPath
         ? RiskCategory.secretRead
-        : upload && replacesRemoteFile
+        : replacesExisting
         ? RiskCategory.destructiveFs
         : RiskCategory.fileTransfer;
     final action =
         !upload &&
-            category == RiskCategory.fileTransfer &&
+            category != RiskCategory.secretRead &&
             mode == McpAccessMode.readonly
         ? PolicyAction.confirm
         : _matrixAction(category, mode);

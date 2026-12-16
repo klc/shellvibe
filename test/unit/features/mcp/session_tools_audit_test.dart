@@ -1,10 +1,12 @@
 import 'dart:typed_data';
 
 import 'package:dartssh2/dartssh2.dart';
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shellvibe/core/mcp/mcp_tool_catalog.dart';
 import 'package:shellvibe/core/network/ssh_session_manager.dart';
+import 'package:shellvibe/features/hosts/data/repositories/hosts_repository.dart';
 import 'package:shellvibe/features/hosts/domain/models/host_model.dart';
 import 'package:shellvibe/features/mcp/data/mcp_host_connector.dart';
 import 'package:shellvibe/features/mcp/data/mcp_session_pool.dart';
@@ -19,6 +21,8 @@ import 'package:shellvibe/features/mcp/domain/models/mcp_models.dart';
 import 'package:shellvibe/features/mcp/domain/services/approval_coordinator.dart';
 import 'package:shellvibe/features/mcp/domain/services/output_redactor.dart';
 import 'package:shellvibe/features/mcp/domain/services/policy_engine.dart';
+import 'package:shellvibe/features/vault/data/repositories/vault_repository.dart';
+import 'package:shellvibe/features/vault/domain/models/identity_model.dart';
 import 'package:shellvibe/shared/database/app_database.dart';
 
 import '../../core/mcp/fake_shell_channel.dart';
@@ -69,6 +73,18 @@ class _Connector implements McpHostConnector {
   @override
   Future<McpConnection> connect(HostModel host) async =>
       McpConnection(target: _Manager(), jumpManagers: const []);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+/// A vault whose every read fails with text the agent must not see.
+class _BrokenVault implements VaultRepository {
+  @override
+  Future<IdentityModel?> getIdentityById(
+    String id, {
+    bool decryptSecrets = true,
+  }) async => throw StateError('secret key material for root@10.0.0.5');
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -192,6 +208,89 @@ void main() {
     final args = (await audit.query()).single.argsJson;
     expect(args, contains('List files with'));
     expect(args, isNot(contains(token)));
+  });
+
+  test(
+    'open_session reports the mode the host max allows, not the grant\'s',
+    () async {
+      await db.workspacesDao.insertWorkspace(
+        WorkspacesCompanion.insert(
+          id: 'default',
+          name: 'Default',
+          createdAt: DateTime(2026),
+        ),
+      );
+      await db.hostsDao.insertHost(
+        HostsCompanion.insert(
+          id: 'host-a',
+          workspaceId: 'default',
+          label: 'box',
+          hostname: 'box.example.com',
+          createdAt: DateTime(2026),
+          mcpDefaultMode: const Value('readonly'),
+        ),
+      );
+      await db.mcpDao.insertClient(
+        McpClientsCompanion.insert(
+          id: ctx.clientId,
+          workspaceId: 'default',
+          name: ctx.clientName,
+          tokenHash: 'hash',
+          createdAt: DateTime(2026),
+        ),
+      );
+      final grants = McpGrantRepository(db.mcpDao);
+      await grants.grant(
+        clientId: ctx.clientId,
+        hostId: 'host-a',
+        mode: McpAccessMode.autonomous,
+      );
+
+      final result =
+          await OpenSessionTool(
+                sessionPool: pool,
+                hostsRepository: HostsRepository(hostsDao: db.hostsDao),
+                hostsDao: db.hostsDao,
+                grantRepository: grants,
+                approvalRepository: McpApprovalRepository(db.mcpDao),
+                auditRepository: audit,
+                policyEngine: PolicyEngine(
+                  approvals: McpApprovalRepository(db.mcpDao),
+                  dao: db.mcpDao,
+                ),
+                approvalCoordinator: ApprovalCoordinator(),
+              ).execute(ctx, {'hostId': 'host-a'})
+              as Map<String, Object?>;
+
+      expect(result['mode'], 'readonly');
+    },
+  );
+
+  test('an undecryptable credential reaches the agent without its error '
+      'text', () async {
+    final connector = McpHostConnector(
+      hostsRepository: HostsRepository(hostsDao: db.hostsDao),
+      vaultRepository: _BrokenVault(),
+      knownHostsDao: db.knownHostsDao,
+    );
+
+    await expectLater(
+      connector.connect(
+        HostModel(
+          id: 'host-a',
+          workspaceId: 'default',
+          label: 'box',
+          hostname: 'box.example.com',
+          identityId: 'identity-1',
+          createdAt: DateTime(2026),
+        ),
+      ),
+      throwsA(
+        isA<McpToolException>()
+            .having((e) => e.message, 'message', contains('StateError'))
+            .having((e) => e.message, 'message', isNot(contains('root@'))),
+      ),
+    );
   });
 
   group('agentDescription', () {

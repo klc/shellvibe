@@ -153,7 +153,7 @@ class OpenSessionTool with McpArgReaders implements McpToolHandler {
       'shell': shell.stdout.trim(),
       'uname': uname.stdout.trim(),
       'user': user,
-      'mode': mode.name,
+      'mode': effectiveMode.name,
       'tabId': session.tabId,
     };
   }

@@ -641,13 +641,19 @@ void main() {
     const confirm = PolicyAction.confirm;
     const deny = PolicyAction.deny;
 
-    // (upload, replaces remote file, credential path) -> category and the
-    // action in readonly / guarded / autonomous.
+    // (upload, replaces an existing destination, credential path) ->
+    // category and the action in readonly / guarded / autonomous.
     final table = <(bool, bool, bool), (RiskCategory, List<PolicyAction>)>{
       (false, false, false): (
         RiskCategory.fileTransfer,
         [confirm, confirm, allow],
       ),
+      // A download over an existing local file is asked about in every mode.
+      (false, true, false): (
+        RiskCategory.destructiveFs,
+        [confirm, confirm, confirm],
+      ),
+      (false, true, true): (RiskCategory.secretRead, [deny, confirm, confirm]),
       (true, false, false): (RiskCategory.fileTransfer, [deny, confirm, allow]),
       (true, true, false): (
         RiskCategory.destructiveFs,
@@ -665,7 +671,7 @@ void main() {
         for (final (i, mode) in [r, g, a].indexed) {
           final decision = engine.evaluateTransfer(
             upload: upload,
-            replacesRemoteFile: replaces,
+            replacesExisting: replaces,
             touchesCredentialPath: credential,
             mode: mode,
           );
