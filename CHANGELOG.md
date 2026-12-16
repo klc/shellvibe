@@ -7,6 +7,35 @@ and release versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- AI Access: read only hosts no longer run `sed` scripts that execute a
+  command or write a file when written without a space (`sed '1eid'`,
+  `sed 'w/tmp/x'`), nor `sort --o=FILE` and other shortened long options.
+  Only a plain `sed` read runs unasked now; anything else asks or is refused.
+- AI Access: a command behind a path, a wrapper or a shell keyword
+  (`/bin/rm`, `time sudo`, `FOO=1 rm`, `for …; do rm`, `xargs rm`) is judged
+  as the command it runs, so deleting files and `sudo` ask in autonomous mode
+  again.
+- AI Access: reading a credential file asks however the path or the command
+  is written (`cat .e''nv`, `tr a a < .env`, `date -f .env`), and
+  `/proc/*/environ`, `ps e`, `kubectl get secret`, `.kube/config`,
+  `.docker/config.json`, `.npmrc`, `.pypirc` and shell history files count as
+  credentials.
+- AI Access: `download_file` asks before replacing a file on this computer,
+  in every access mode.
+- AI Access: an error an agent gets from a failed file transfer or an
+  unreadable credential no longer carries the underlying error text.
+- AI Access: the local server refuses a request body over 1 MiB.
+
+### Fixed
+
+- AI Access: the time to answer a command, runbook or add-host prompt starts
+  when its window opens, not when the agent asked, so a prompt waiting behind
+  another one no longer runs out unseen.
+- AI Access: `open_session` reports the mode that applies, capped by the
+  host's max access, not the mode of the grant.
+
 ## [1.15.0] - 2026-11-27
 
 ### Added

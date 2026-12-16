@@ -286,12 +286,17 @@ class _McpApprovalHostState extends ConsumerState<McpApprovalHost> {
       final navigatorContext = rootNavigatorKey.currentContext;
       if (navigatorContext == null || !navigatorContext.mounted) return;
 
+      // Counted from now, not from when the agent asked: a request that
+      // waited in line behind other prompts gets its full time on screen.
+      final expiresAt = coordinator.restartClock(claimedId);
+      if (expiresAt == null) return;
+
       if (nextCommand != null) {
         final decision = await _open(
           McpCommandApprovalDialog.show(
             navigatorContext,
             request: nextCommand.request,
-            expiresAt: nextCommand.expiresAt,
+            expiresAt: expiresAt,
           ),
         );
         coordinator.resolveCommand(
@@ -303,7 +308,7 @@ class _McpApprovalHostState extends ConsumerState<McpApprovalHost> {
           McpRunbookApprovalDialog.show(
             navigatorContext,
             request: nextRunbook.request,
-            expiresAt: nextRunbook.expiresAt,
+            expiresAt: expiresAt,
           ),
         );
         coordinator.resolveRunbook(
@@ -315,7 +320,7 @@ class _McpApprovalHostState extends ConsumerState<McpApprovalHost> {
           McpHostAddDialog.show(
             navigatorContext,
             request: nextHostAdd.request,
-            expiresAt: nextHostAdd.expiresAt,
+            expiresAt: expiresAt,
           ),
         );
         coordinator.resolveHostAdd(
@@ -327,10 +332,7 @@ class _McpApprovalHostState extends ConsumerState<McpApprovalHost> {
           McpHostAccessDialog.show(
             navigatorContext,
             request: nextHostAccess.request,
-            // Counted from now, not from when the agent asked.
-            expiresAt:
-                coordinator.restartHostAccessClock(nextHostAccess.id) ??
-                nextHostAccess.expiresAt,
+            expiresAt: expiresAt,
           ),
         );
         final result = outcome?.result ?? _allDenied(nextHostAccess.request);

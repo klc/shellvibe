@@ -207,7 +207,7 @@ class FileTransferTool with McpArgReaders implements McpToolHandler {
 
       final decision = policyEngine.evaluateTransfer(
         upload: upload,
-        replacesRemoteFile: upload && plan.replacesExisting,
+        replacesExisting: plan.replacesExisting,
         touchesCredentialPath: plan.touchesCredentialPath,
         mode: mode,
       );
@@ -287,14 +287,16 @@ class FileTransferTool with McpArgReaders implements McpToolHandler {
         'durationMs': durationMs,
       };
     } catch (e) {
+      // Only the error's type goes back, never its text: it can carry
+      // `user@hostname:port` and local paths.
       final error = e is McpToolException
           ? e
           : McpToolException(
               McpErrorCode.internal,
               upload
-                  ? 'The upload failed: $e.'
-                  : 'The download failed: $e. The local destination was '
-                        'not replaced.',
+                  ? 'The upload failed: ${e.runtimeType}.'
+                  : 'The download failed: ${e.runtimeType}. The local '
+                        'destination was not replaced.',
             );
       await audit(refusal);
       final tabId = session.tabId;

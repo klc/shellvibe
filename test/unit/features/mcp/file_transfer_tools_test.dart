@@ -659,6 +659,24 @@ void main() {
     expect(await rows(), [('download_file', 'confirmed', 'file_transfer')]);
   });
 
+  test('download over an existing local file asks even in autonomous '
+      'mode', () async {
+    await insertHost();
+    await grant(McpAccessMode.autonomous);
+    File(p.join(remoteDir, 'a.bin')).writeAsBytesSync(content);
+    final local = p.join(localDir, 'a.bin');
+    File(local).writeAsStringSync('old');
+
+    final call = run(false, local, p.join(remoteDir, 'a.bin'), overwrite: true);
+    final request = await answerNext(approve: false);
+    await expectLater(call, throwsCode(McpErrorCode.policyDenied));
+
+    expect(request.category, RiskCategory.destructiveFs);
+    expect(request.transfer!.replacesExisting, isTrue);
+    expect(File(local).readAsStringSync(), 'old');
+    expect(await rows(), [('download_file', 'denied', 'destructive_fs')]);
+  });
+
   group('failures leave no partial file', () {
     test('download failing midway keeps the old local file', () async {
       await insertHost();
@@ -668,13 +686,17 @@ void main() {
       File(local).writeAsStringSync('old');
       server.failMidway = true;
 
-      await expectLater(
-        run(false, local, p.join(remoteDir, 'a.bin'), overwrite: true),
-        throwsCode(McpErrorCode.internal),
+      final call = run(
+        false,
+        local,
+        p.join(remoteDir, 'a.bin'),
+        overwrite: true,
       );
+      await answerNext(approve: true);
+      await expectLater(call, throwsCode(McpErrorCode.internal));
       expect(File(local).readAsStringSync(), 'old');
       expect(leftovers(localDir), isEmpty);
-      expect(await rows(), [('download_file', 'error', 'file_transfer')]);
+      expect(await rows(), [('download_file', 'error', 'destructive_fs')]);
     });
 
     test('upload failing midway keeps the old remote file', () async {
@@ -688,7 +710,19 @@ void main() {
 
       final call = run(true, local, remote, overwrite: true);
       await answerNext(approve: true);
-      await expectLater(call, throwsCode(McpErrorCode.internal));
+      // Only the error's type reaches the agent, never its text.
+      await expectLater(
+        call,
+        throwsA(
+          isA<McpToolException>()
+              .having((e) => e.message, 'message', contains('SocketException'))
+              .having(
+                (e) => e.message,
+                'message',
+                isNot(contains('connection reset')),
+              ),
+        ),
+      );
 
       expect(File(remote).readAsStringSync(), 'old');
       expect(leftovers(remoteDir), isEmpty);
@@ -703,14 +737,16 @@ void main() {
       File(local).writeAsStringSync('old');
       server.gate = Completer<void>(); // never opens
 
+      final call = run(
+        false,
+        local,
+        p.join(remoteDir, 'a.bin'),
+        overwrite: true,
+        timeoutSeconds: 1,
+      );
+      await answerNext(approve: true);
       await expectLater(
-        run(
-          false,
-          local,
-          p.join(remoteDir, 'a.bin'),
-          overwrite: true,
-          timeoutSeconds: 1,
-        ),
+        call,
         throwsA(
           isA<McpToolException>().having(
             (e) => e.message,
@@ -721,7 +757,7 @@ void main() {
       );
       expect(File(local).readAsStringSync(), 'old');
       expect(leftovers(localDir), isEmpty);
-      expect(await rows(), [('download_file', 'error', 'file_transfer')]);
+      expect(await rows(), [('download_file', 'error', 'destructive_fs')]);
     });
 
     test('upload timing out removes the remote temp file', () async {

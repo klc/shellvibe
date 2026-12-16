@@ -73,32 +73,84 @@ void main() {
       expect(result.denied.map((d) => d.hostId).toSet(), {'host-1', 'host-2'});
     });
 
-    test(
-      'a host-access request shown late gets its full time from then',
-      () async {
-        var done = false;
-        final future = coordinator
-            .requestHostAccess(
+    // Each kind: (start a request, read back its one pending (id, expiresAt)).
+    const window = Duration(milliseconds: 200);
+    final kinds =
+        <String, (Future<Object?> Function(), (String, DateTime) Function())>{
+          'command': (
+            () => coordinator.requestCommandApproval(
+              _commandRequest(),
+              timeout: window,
+            ),
+            () {
+              final p = coordinator.currentCommands.single;
+              return (p.id, p.expiresAt);
+            },
+          ),
+          'host access': (
+            () => coordinator.requestHostAccess(
               _hostAccessRequest(),
-              timeout: const Duration(milliseconds: 200),
-            )
-            .whenComplete(() => done = true);
-        final id = coordinator.currentHostAccess.single.id;
+              timeout: window,
+            ),
+            () {
+              final p = coordinator.currentHostAccess.single;
+              return (p.id, p.expiresAt);
+            },
+          ),
+          'runbook': (
+            () => coordinator.requestRunbookApproval(
+              const RunbookApprovalRequest(
+                clientId: 'client-1',
+                clientName: 'Claude Desktop',
+                runbookTitle: 'Deploy',
+                steps: [],
+                hosts: [],
+                strategyLabel: 'sequential',
+              ),
+              timeout: window,
+            ),
+            () {
+              final p = coordinator.currentRunbooks.single;
+              return (p.id, p.expiresAt);
+            },
+          ),
+          'host add': (
+            () => coordinator.requestHostAdd(
+              const HostAddRequest(
+                clientId: 'client-1',
+                clientName: 'Claude Desktop',
+                label: 'new',
+                hostname: 'new.example.test',
+                port: 22,
+              ),
+              timeout: window,
+            ),
+            () {
+              final p = coordinator.currentHostAdds.single;
+              return (p.id, p.expiresAt);
+            },
+          ),
+        };
+    for (final MapEntry(key: kind, value: (request, pending))
+        in kinds.entries) {
+      test('a $kind request shown late gets its full time from then', () async {
+        var done = false;
+        final future = request().whenComplete(() => done = true);
+        final (id, _) = pending();
 
         // It waited in line behind another prompt for most of its time.
         await Future<void>.delayed(const Duration(milliseconds: 150));
-        final deadline = coordinator.restartHostAccessClock(id);
+        final deadline = coordinator.restartClock(id);
         expect(deadline, isNotNull);
-        expect(coordinator.currentHostAccess.single.expiresAt, deadline);
+        expect(pending().$2, deadline);
 
         await Future<void>.delayed(const Duration(milliseconds: 120));
         expect(done, isFalse, reason: 'counted from when it was shown');
 
-        final result = await future;
-        expect(result.denied.map((d) => d.reason).toSet(), {'timeout'});
-        expect(coordinator.restartHostAccessClock(id), isNull);
-      },
-    );
+        await future;
+        expect(coordinator.restartClock(id), isNull);
+      });
+    }
 
     test('a timed-out request is dropped from the pending list', () async {
       await coordinator.requestCommandApproval(

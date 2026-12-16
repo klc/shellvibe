@@ -411,4 +411,154 @@ void main() {
     expect(classifier.classify('cat ~/.env').category, RiskCategory.secretRead);
     expect(classifier.classify('printenv').category, RiskCategory.secretRead);
   });
+
+  // GNU sed takes `e`/`w`/`W`/`r` with no space before their argument, and
+  // GNU getopt takes any unique prefix of a long option.
+  test('sed and sort forms that run or write, written tight, are not '
+      'readonlySafe', () {
+    for (final command in <String>[
+      "sed -n '1eid' f",
+      "sed -n 'w/tmp/out' f",
+      "sed 's/a/b/w/tmp/out' f",
+      "sed 's/a/b/e' f",
+      "sed -n '/x/Wout' f",
+      "sed '1r/etc/passwd' f",
+      "sed -n '1p;''1eid' f",
+      r'sed -n "$X" f',
+      "sed -e 'p' f -e '1eid'",
+      'sort --o=out.txt in.txt',
+      'sort --outp=out.txt in.txt',
+      'sort --compress-prog=sh big.txt',
+      "sort '--output=out.txt' in.txt",
+      "sort -'o' out.txt in.txt",
+    ]) {
+      expect(
+        classifier.classify(command).category,
+        isNot(RiskCategory.readonlySafe),
+        reason: command,
+      );
+    }
+  });
+
+  test('plain sed and sort reads stay readonlySafe', () {
+    for (final command in <String>[
+      "sed -n '1,5p' f",
+      'sed s/a/b/ f',
+      "sed -n 's/a/b/gp' f",
+      "sed -e 's/a/b/' -e '/^#/d' f",
+      "sed -ne '\$p' f",
+      'sed -E "s/x+/y/g" f',
+      'sort f',
+      'sort -rn -k2 f',
+    ]) {
+      expect(
+        classifier.classify(command).category,
+        RiskCategory.readonlySafe,
+        reason: command,
+      );
+    }
+  });
+
+  test('wrappers, keywords, assignments and paths in front of a risky '
+      'command do not hide it', () {
+    for (final (command, category) in <(String, RiskCategory)>[
+      ('/bin/rm -rf x', RiskCategory.destructiveFs),
+      (r'for f in *; do rm $f; done', RiskCategory.destructiveFs),
+      ('if true; then sudo x; fi', RiskCategory.privilege),
+      ('FOO=1 rm x', RiskCategory.destructiveFs),
+      ('time sudo ls', RiskCategory.privilege),
+      ('env FOO=1 sudo reboot', RiskCategory.privilege),
+      ('command rm x', RiskCategory.destructiveFs),
+      (r'\rm x', RiskCategory.destructiveFs),
+      ('nohup rm x', RiskCategory.destructiveFs),
+      ('nice -n 10 rm x', RiskCategory.destructiveFs),
+      ('timeout 5 rm x', RiskCategory.destructiveFs),
+      ('find . | xargs rm', RiskCategory.destructiveFs),
+      ('(rm x)', RiskCategory.destructiveFs),
+      ('/usr/bin/env sudo reboot', RiskCategory.privilege),
+      ('/bin/cat .env', RiskCategory.secretRead),
+      ('"rm" -rf x', RiskCategory.destructiveFs),
+    ]) {
+      expect(classifier.classify(command).category, category, reason: command);
+    }
+  });
+
+  test('a wrapper or a path in front of a read is not readonlySafe', () {
+    for (final command in <String>[
+      'env ls',
+      '/tmp/ls',
+      'time ls',
+      'FOO=1 ls',
+    ]) {
+      expect(
+        classifier.classify(command).category,
+        isNot(RiskCategory.readonlySafe),
+        reason: command,
+      );
+    }
+  });
+
+  test('a credential path is secretRead whatever reads it and however it '
+      'is quoted', () {
+    for (final command in <String>[
+      "cat .e''nv",
+      r'cat .en\v',
+      "cat ~/.s''sh/config",
+      'tr a a < .env',
+      'date -f .env',
+      'git diff --no-index /dev/null .env',
+      'cat /proc/self/environ',
+      'cat /proc/1/environ',
+      'cat ~/.kube/config',
+      'cat ~/.docker/config.json',
+      'cat ~/.npmrc',
+      'cat ~/.pypirc',
+      'cat ~/.bash_history',
+      'tail ~/.zsh_history',
+      'ps auxe',
+      'ps eww',
+      'kubectl get secret db -o yaml',
+      'kubectl -n prod get secrets',
+    ]) {
+      expect(
+        classifier.classify(command).category,
+        RiskCategory.secretRead,
+        reason: command,
+      );
+    }
+  });
+
+  test('listing or naming a credential path, ps -ef, docker inspect and '
+      'echo of a variable are left alone', () {
+    for (final command in <String>[
+      'ls -la ~/.ssh',
+      'ps -ef',
+      'ps aux',
+      'docker inspect web',
+      r'echo $HOME',
+      'kubectl get pods',
+    ]) {
+      expect(
+        classifier.classify(command).category,
+        RiskCategory.readonlySafe,
+        reason: command,
+      );
+    }
+  });
+
+  test('a read-only command name must end at a space', () {
+    for (final command in <String>[
+      'ls-evil',
+      'id.sh',
+      'sort-evil f',
+      'tail-x f',
+      'git log-x',
+    ]) {
+      expect(
+        classifier.classify(command).category,
+        isNot(RiskCategory.readonlySafe),
+        reason: command,
+      );
+    }
+  });
 }

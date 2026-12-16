@@ -37,6 +37,41 @@ void main() {
     }
   });
 
+  test('a body over 1 MiB is refused with 413 before it is parsed', () async {
+    var called = false;
+    final transport = McpHttpTransport(
+      onRequest: (_, _, _) async {
+        called = true;
+        return const {};
+      },
+      authenticate: (_) async => 'client',
+      startPort: 0,
+    );
+    final port = await transport.start();
+    final client = HttpClient();
+    try {
+      final req = await client.post('127.0.0.1', port, '/mcp');
+      req.headers
+        ..set(HttpHeaders.authorizationHeader, 'Bearer t')
+        ..contentType = ContentType.json;
+      req.write(
+        jsonEncode({
+          'jsonrpc': '2.0',
+          'id': 1,
+          'method': 'x',
+          'params': {'pad': 'a' * (1024 * 1024)},
+        }),
+      );
+      final res = await req.close();
+      await res.drain<void>();
+      expect(res.statusCode, HttpStatus.requestEntityTooLarge);
+      expect(called, isFalse);
+    } finally {
+      client.close(force: true);
+      await transport.stop();
+    }
+  });
+
   test('each bridge connection reaches the handler and has its own rate '
       'limit', () async {
     final seen = <String?>[];

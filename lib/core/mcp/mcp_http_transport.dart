@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'mcp_protocol.dart';
 
@@ -94,6 +95,9 @@ final class McpHttpTransport {
   /// "something else is squatting on 7433" while still failing fast instead
   /// of scanning thousands of ports on a broken machine.
   static const int maxPortAttempts = 20;
+
+  /// Largest request body read; a bigger one is answered `413`.
+  static const int maxBodyBytes = 1024 * 1024;
 
   /// Length of the fixed rate-limit window. A fixed window (reset the count
   /// to zero every 60s) was chosen over a sliding one because a client
@@ -344,9 +348,9 @@ final class McpHttpTransport {
     final clientId = await _authenticateAndRateLimit(request);
     if (clientId == null) return;
 
-    final String raw;
+    final String? raw;
     try {
-      raw = await utf8.decoder.bind(request).join();
+      raw = await _readBody(request);
     } on Object {
       await _respondError(
         request,
@@ -354,6 +358,17 @@ final class McpHttpTransport {
         const JsonRpcError(
           code: JsonRpcError.parseError,
           message: 'Could not read the request body',
+        ),
+      );
+      return;
+    }
+    if (raw == null) {
+      await _respondError(
+        request,
+        HttpStatus.requestEntityTooLarge,
+        const JsonRpcError(
+          code: JsonRpcError.invalidRequest,
+          message: 'The request body is larger than 1 MiB',
         ),
       );
       return;
@@ -448,6 +463,19 @@ final class McpHttpTransport {
       ..headers.contentType = ContentType.json
       ..write(jsonEncode(body));
     await request.response.close();
+  }
+
+  /// [request]'s body as text, or null once it passes [maxBodyBytes].
+  static Future<String?> _readBody(HttpRequest request) async {
+    final bytes = BytesBuilder(copy: false);
+    var size = 0;
+    await for (final chunk in request) {
+      size += chunk.length;
+      // Past the cap the rest is read and dropped rather than cut off: a
+      // client still sending would never see the 413.
+      if (size <= maxBodyBytes) bytes.add(chunk);
+    }
+    return size > maxBodyBytes ? null : utf8.decode(bytes.takeBytes());
   }
 
   Future<void> _respondError(

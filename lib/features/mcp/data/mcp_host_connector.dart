@@ -175,7 +175,7 @@ class McpHostConnector {
         'The stored credential for host "${host.label}" could not be '
         'decrypted, so this host cannot be connected to. The user needs to '
         're-enter it in ShellVibe under Vault. Other hosts are unaffected. '
-        '($e)',
+        '(${e.runtimeType})',
         details: {'hostId': host.id},
       );
     }

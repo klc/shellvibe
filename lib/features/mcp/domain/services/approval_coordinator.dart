@@ -50,16 +50,38 @@ class PendingRunbookApproval {
   });
 }
 
-class _PendingRunbook {
-  final PendingRunbookApproval pending;
-  final Completer<RunbookApprovalDecision> completer;
-  final Timer timer;
+/// What every waiting request shares: its answer, and a timeout that
+/// [restart] counts again from now.
+class _Pending<R> {
+  final String id;
+  final Duration timeout;
+  final void Function() _onTimeout;
+  final Completer<R> completer = Completer<R>();
+  final DateTime requestedAt = DateTime.now().toUtc();
+  late DateTime expiresAt = requestedAt.add(timeout);
+  Timer timer;
 
-  _PendingRunbook({
-    required this.pending,
-    required this.completer,
-    required this.timer,
-  });
+  _Pending(this.id, this.timeout, this._onTimeout)
+    : timer = Timer(timeout, _onTimeout);
+
+  DateTime restart() {
+    timer.cancel();
+    timer = Timer(timeout, _onTimeout);
+    return expiresAt = DateTime.now().toUtc().add(timeout);
+  }
+}
+
+class _PendingRunbook extends _Pending<RunbookApprovalDecision> {
+  final RunbookApprovalRequest request;
+
+  _PendingRunbook(super.id, super.timeout, super.onTimeout, this.request);
+
+  PendingRunbookApproval get pending => PendingRunbookApproval(
+    id: id,
+    request: request,
+    requestedAt: requestedAt,
+    expiresAt: expiresAt,
+  );
 }
 
 /// A host-add approval waiting on a human answer.
@@ -77,42 +99,43 @@ class PendingHostAddApproval {
   });
 }
 
-class _PendingHostAdd {
-  final PendingHostAddApproval pending;
-  final Completer<HostAddDecision> completer;
-  final Timer timer;
+class _PendingHostAdd extends _Pending<HostAddDecision> {
+  final HostAddRequest request;
 
-  _PendingHostAdd({
-    required this.pending,
-    required this.completer,
-    required this.timer,
-  });
+  _PendingHostAdd(super.id, super.timeout, super.onTimeout, this.request);
+
+  PendingHostAddApproval get pending => PendingHostAddApproval(
+    id: id,
+    request: request,
+    requestedAt: requestedAt,
+    expiresAt: expiresAt,
+  );
 }
 
-class _PendingCommand {
-  final PendingCommandApproval pending;
-  final Completer<ApprovalDecision> completer;
-  final Timer timer;
+class _PendingCommand extends _Pending<ApprovalDecision> {
+  final CommandApprovalRequest request;
 
-  _PendingCommand({
-    required this.pending,
-    required this.completer,
-    required this.timer,
-  });
+  _PendingCommand(super.id, super.timeout, super.onTimeout, this.request);
+
+  PendingCommandApproval get pending => PendingCommandApproval(
+    id: id,
+    request: request,
+    requestedAt: requestedAt,
+    expiresAt: expiresAt,
+  );
 }
 
-class _PendingHostAccess {
-  PendingHostAccessApproval pending;
-  final Completer<HostAccessResult> completer;
-  Timer timer;
-  final Duration timeout;
+class _PendingHostAccess extends _Pending<HostAccessResult> {
+  final HostAccessRequest request;
 
-  _PendingHostAccess({
-    required this.pending,
-    required this.completer,
-    required this.timer,
-    required this.timeout,
-  });
+  _PendingHostAccess(super.id, super.timeout, super.onTimeout, this.request);
+
+  PendingHostAccessApproval get pending => PendingHostAccessApproval(
+    id: id,
+    request: request,
+    requestedAt: requestedAt,
+    expiresAt: expiresAt,
+  );
 }
 
 /// The seam between the headless policy layer and the UI.
@@ -185,24 +208,14 @@ class ApprovalCoordinator {
     Duration timeout = const Duration(seconds: 120),
   }) {
     final id = _uuid.v4();
-    final requestedAt = DateTime.now().toUtc();
-    final pending = PendingCommandApproval(
-      id: id,
-      request: request,
-      requestedAt: requestedAt,
-      expiresAt: requestedAt.add(timeout),
-    );
-    final completer = Completer<ApprovalDecision>();
-    final timer = Timer(timeout, () {
-      _completeCommand(id, ApprovalDecision.denied);
-    });
-    _commands[id] = _PendingCommand(
-      pending: pending,
-      completer: completer,
-      timer: timer,
+    final entry = _commands[id] = _PendingCommand(
+      id,
+      timeout,
+      () => _completeCommand(id, ApprovalDecision.denied),
+      request,
     );
     _emitCommands();
-    return completer.future;
+    return entry.completer.future;
   }
 
   /// Registers one runbook-run approval and returns a [Future] that completes
@@ -214,24 +227,14 @@ class ApprovalCoordinator {
     Duration timeout = const Duration(seconds: 120),
   }) {
     final id = _uuid.v4();
-    final requestedAt = DateTime.now().toUtc();
-    final pending = PendingRunbookApproval(
-      id: id,
-      request: request,
-      requestedAt: requestedAt,
-      expiresAt: requestedAt.add(timeout),
-    );
-    final completer = Completer<RunbookApprovalDecision>();
-    final timer = Timer(timeout, () {
-      _completeRunbook(id, RunbookApprovalDecision.denied);
-    });
-    _runbooks[id] = _PendingRunbook(
-      pending: pending,
-      completer: completer,
-      timer: timer,
+    final entry = _runbooks[id] = _PendingRunbook(
+      id,
+      timeout,
+      () => _completeRunbook(id, RunbookApprovalDecision.denied),
+      request,
     );
     _emitRunbooks();
-    return completer.future;
+    return entry.completer.future;
   }
 
   /// Answers a pending runbook approval.
@@ -259,20 +262,14 @@ class ApprovalCoordinator {
     Duration timeout = const Duration(seconds: 120),
   }) {
     final id = _uuid.v4();
-    final requestedAt = DateTime.now().toUtc();
-    final completer = Completer<HostAddDecision>();
-    _hostAdds[id] = _PendingHostAdd(
-      pending: PendingHostAddApproval(
-        id: id,
-        request: request,
-        requestedAt: requestedAt,
-        expiresAt: requestedAt.add(timeout),
-      ),
-      completer: completer,
-      timer: Timer(timeout, () => _completeHostAdd(id, HostAddDecision.denied)),
+    final entry = _hostAdds[id] = _PendingHostAdd(
+      id,
+      timeout,
+      () => _completeHostAdd(id, HostAddDecision.denied),
+      request,
     );
     _emitHostAdds();
-    return completer.future;
+    return entry.completer.future;
   }
 
   void resolveHostAdd(String id, HostAddDecision decision) =>
@@ -299,46 +296,26 @@ class ApprovalCoordinator {
     Duration timeout = const Duration(seconds: 120),
   }) {
     final id = _uuid.v4();
-    final requestedAt = DateTime.now().toUtc();
-    final pending = PendingHostAccessApproval(
-      id: id,
-      request: request,
-      requestedAt: requestedAt,
-      expiresAt: requestedAt.add(timeout),
-    );
-    final completer = Completer<HostAccessResult>();
-    final timer = Timer(timeout, () {
-      _completeHostAccess(id, _allDenied(request, 'timeout'));
-    });
-    _hostAccess[id] = _PendingHostAccess(
-      pending: pending,
-      completer: completer,
-      timer: timer,
-      timeout: timeout,
+    final entry = _hostAccess[id] = _PendingHostAccess(
+      id,
+      timeout,
+      () => _completeHostAccess(id, _allDenied(request, 'timeout')),
+      request,
     );
     _emitHostAccess();
-    return completer.future;
+    return entry.completer.future;
   }
 
   /// Restarts [id]'s timeout from now and returns its new deadline, or null
   /// when it is no longer pending. Called as its window goes on screen: a
-  /// request that waited in line behind other prompts must not run out
-  /// before the user has even seen it.
-  DateTime? restartHostAccessClock(String id) {
-    final entry = _hostAccess[id];
-    if (entry == null) return null;
-    entry.timer.cancel();
-    final old = entry.pending;
-    entry.pending = PendingHostAccessApproval(
-      id: id,
-      request: old.request,
-      requestedAt: old.requestedAt,
-      expiresAt: DateTime.now().toUtc().add(entry.timeout),
-    );
-    entry.timer = Timer(entry.timeout, () {
-      _completeHostAccess(id, _allDenied(old.request, 'timeout'));
-    });
-    return entry.pending.expiresAt;
+  /// request of any kind that waited in line behind other prompts must not
+  /// run out before the user has even seen it.
+  DateTime? restartClock(String id) {
+    _Pending<Object?>? entry = _commands[id];
+    entry ??= _hostAccess[id];
+    entry ??= _runbooks[id];
+    entry ??= _hostAdds[id];
+    return entry?.restart();
   }
 
   HostAccessResult _allDenied(HostAccessRequest request, String reason) {
