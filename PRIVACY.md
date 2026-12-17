@@ -1,6 +1,6 @@
 # Privacy
 
-**Last updated:** 2026-11-27 · Applies to ShellVibe 1.15.0 for macOS,
+**Last updated:** 2026-12-17 · Applies to ShellVibe 1.16.0 for macOS,
 Windows, Linux, iOS and Android.
 
 ShellVibe is a terminal, SSH and SFTP client. It runs on your machine and talks
@@ -19,9 +19,10 @@ signed out.
 **With an account**, which is optional and exists for cloud backup and sync
 between your devices, we run a server at `api.shellvibe.dev`. It holds your
 name, your email address, a list of your signed-in devices, and your backups
-and sync history **in encrypted form**. The passphrase that encrypts them never
-leaves your devices, so we cannot read your hosts, credentials, snippets or
-anything else inside them.
+and sync history **in encrypted form**. The key that encrypts them, and the
+passphrase and recovery code that unlock it, never leave your devices
+readable, so we cannot read your hosts, credentials, snippets or anything else
+inside them.
 
 The rest of this page is the detail behind those two paragraphs.
 
@@ -39,7 +40,7 @@ and Android, the app's private storage, which other apps cannot read):
 | Known host keys | The fingerprints your client has accepted |
 | Snippets, runbooks, saved layouts, workspaces | Plain text in the local database |
 | Settings | Theme, fonts, timers, preferences |
-| Account session, backup passphrase, recovery code | In the operating system's keychain or credential store, only when you sign in and set up backup |
+| Account session, backup account key | In the operating system's keychain or credential store, only when you sign in and set up backup. An account that has not yet moved to an account key keeps the backup passphrase there instead |
 | Crash logs | A local file; see **Crashes** below |
 
 Identity secrets and vault environment variables are encrypted (AES-256-GCM)
@@ -118,7 +119,9 @@ thing, and only when you start it:
 | Google or GitHub account you sign in with: the provider's name and its ID for your account (no access tokens) | Yes | Until you delete the account |
 | Each device you signed in on: its name, platform (macOS, Windows, …), app version and when it was last seen | Yes | Until you delete the account. Removing a device signs it out but keeps the entry, marked removed |
 | Public keys each device generated for itself | Public by design | Until you delete the account |
-| Cloud backups | **No** — encrypted on your device with your backup passphrase (Argon2id, AES-256-GCM) | The newest 10 revisions; older ones are deleted automatically |
+| Cloud backups | **No** — encrypted on your device with your account key (AES-256-GCM); older accounts' with the backup passphrase (Argon2id, AES-256-GCM) | The newest 10 revisions; older ones are deleted automatically |
+| Account key record: your account key, encrypted once with a key derived from your backup passphrase and once from your recovery code (Argon2id, AES-256-GCM) | **No** | Until you delete the account or reset encryption in the web panel |
+| Adding another device: two encrypted messages passed between your devices | **No** — encrypted with a key the two devices agree through the QR code, which never reaches us | 3 minutes, or until either device closes it |
 | Size, checksum, time and originating device of each backup | Yes | As long as the backup it describes |
 | Sync history: one encrypted record per change | **No** — encrypted with a key that exists only on your devices and inside your encrypted backups | 90 days |
 | Order, time and originating device of each sync record | Yes | 90 days |
@@ -133,14 +136,18 @@ changed, so we cannot tell a host from a snippet. What the metadata above does
 reveal is *when* you made changes, *from which device*, and roughly *how many*.
 
 The recovery code shown when you set up backup can open your backups if you
-forget the passphrase. We never receive it. If you lose both, nobody —
-including us — can recover the contents.
+forget the passphrase. We never receive it, and neither the passphrase nor the
+recovery code is stored on your devices once the account key is set up. If you
+lose both and no device of yours still holds the key, nobody — including us —
+can recover the contents. The web panel's **Reset encryption** then deletes
+the key record, your backups and your sync history, so you can start again
+without deleting the account.
 
 ### The web panel
 
 `shellvibe.dev/panel` lets you sign in from a browser to see your devices and
-backups. Viewing a backup's contents there asks for your backup passphrase and
-decrypts **inside your browser**; the passphrase is not sent to us. The code
+backups. Viewing a backup's contents there asks for your backup passphrase or
+recovery code and decrypts **inside your browser**; neither is sent to us. The code
 that does this is served by our server, so using the panel means trusting that
 code the same way you trust the app. The panel uses a session cookie while you
 are signed in.
@@ -219,8 +226,8 @@ are self-service, in the app or the web panel:
   about you. Backup contents are listed there and downloaded from the panel's
   backup page, since each can be several megabytes.
 - **Erase** — Settings → Account → Delete Account… in the app, after asking
-  for your password again, deletes your account, every device, every backup
-  and your sync history immediately; the panel's danger zone does the same.
+  for your password again, deletes your account, every device, every backup,
+  the account key record and your sync history immediately; the panel's danger zone does the same.
   Hosts, keys and settings on the device are not touched. Database copies age
   it out within 14 days.
 - **Rectify, or anything else** — write to the contact below.
