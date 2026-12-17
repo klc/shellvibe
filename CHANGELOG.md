@@ -7,6 +7,35 @@ and release versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.16.0] - 2026-12-17
+
+### Added
+
+- Sync and Cloud Backup: backups and the sync snapshot are sealed with a
+  random account key. The passphrase and the recovery code only unlock that
+  key and are no longer kept on any device; the recovery code alone now sets
+  a device up, and a device that holds the key restores without asking for a
+  secret. Rolls out from the server account by account.
+- Sync: Add Another Device shows a QR code on one device for the other to
+  scan, and hands the account key over end to end encrypted; the server
+  cannot read it.
+- Sync: when every secret is lost, the unlock screen points to Reset
+  encryption in the web panel. Devices still holding the old key stop
+  syncing and rejoin once removed and added again.
+- AI Access: `open_session` takes `runAs` to keep a session running as root
+  or a service user (`sudo -n -H -u <user>`). Opening it asks like any sudo
+  command and is refused on read only hosts; `cd` persists as usual.
+- AI Access: the `shellvibe-mcp` bridge answers `initialize` and
+  `tools/list` while the app is closed, so an agent started before the app no
+  longer marks the server failed. Calling a tool still needs the app.
+
+### Changed
+
+- Sync starts as soon as a passphrase or key is saved instead of after a
+  restart, the Sync page links to Cloud Backup, and joining an account whose
+  backup was deleted no longer offers first-time setup.
+- Sync: the switch stays off until Cloud Backup is set up, and says so.
+
 ### Security
 
 - AI Access: read only hosts no longer run `sed` scripts that execute a
@@ -1141,7 +1170,8 @@ entry describes what ShellVibe is rather than what changed.
 - iOS and Android are not released. The code builds for them and they are not
   part of this release.
 
-[Unreleased]: https://github.com/klc/shellvibe/compare/v1.15.0...HEAD
+[Unreleased]: https://github.com/klc/shellvibe/compare/v1.16.0...HEAD
+[1.16.0]: https://github.com/klc/shellvibe/compare/v1.15.0...v1.16.0
 [1.15.0]: https://github.com/klc/shellvibe/compare/v1.14.0...v1.15.0
 [1.14.0]: https://github.com/klc/shellvibe/compare/v1.13.0...v1.14.0
 [1.13.0]: https://github.com/klc/shellvibe/compare/v1.12.0...v1.13.0
