@@ -60,7 +60,9 @@ dependencies:
   # 6.6.0 rewrites the write path and painter (faster writes, the opt-in glyph
   # atlas, `Terminal.writeBytes`), fixes touch, IME and keyboard input, and
   # hardens `Terminal.write` against untrusted output.
-  xterm3: ^6.6.0
+  # 6.7.0 fixes OSC 52 copies over 6 KB being dropped, keeps an IME composition
+  # that is open when the view loses focus, and ignores DECRQCRA by default.
+  xterm3: ^6.7.0
   # Back on the pub.dev release: every fix we carried on our fork landed
   # upstream by 4.0.1 (the transport, KEX, SFTP, web and HTTP work in #229,
   # #230 and #231), so there is nothing left for a pin to hold.

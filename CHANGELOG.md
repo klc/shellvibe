@@ -7,6 +7,18 @@ and release versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Terminal (xterm3 6.7.0): text over about 6 KB copied by a remote editor or
+  tmux reaches the clipboard instead of being dropped, unfinished keyboard
+  composition is sent when the terminal loses focus, and glyphs are no longer
+  cut at some font sizes.
+
+### Security
+
+- Terminal: a program can no longer read the screen back through checksum
+  reports (DECRQCRA).
+
 ## [1.16.0] - 2026-12-17
 
 ### Added

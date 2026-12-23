@@ -1299,10 +1299,12 @@ void main() {
       final tab = container.read(terminalTabsProvider).tabs.last;
 
       // What htop turns on: alternate screen, drag-reporting mouse in SGR
-      // encoding, bracketed paste, application cursor keys. A link that drops
-      // mid-session means none of it is ever turned back off.
+      // encoding, bracketed paste, application cursor keys. Vim adds focus
+      // reporting, and others reverse video. A link that drops mid-session
+      // means none of it is ever turned back off.
       tab.terminal.write(
-        '\x1b[?1049h\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[?1h',
+        '\x1b[?1049h\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[?1h'
+        '\x1b[?1004h\x1b[?5h',
       );
       expect(tab.terminal.isUsingAltBuffer, isTrue);
       expect(tab.terminal.mouseMode, isNot(MouseMode.none));
@@ -1318,6 +1320,8 @@ void main() {
       expect(afterTab.terminal.mouseReportMode, MouseReportMode.normal);
       expect(afterTab.terminal.bracketedPasteMode, isFalse);
       expect(afterTab.terminal.cursorKeysMode, isFalse);
+      expect(afterTab.terminal.reportFocusMode, isFalse);
+      expect(afterTab.terminal.reverseDisplayMode, isFalse);
     });
 
     test(

@@ -1687,10 +1687,10 @@ packages:
     dependency: "direct main"
     description:
       name: xterm3
-      sha256: "333b44649b59bb0c9761b3021b4c4a5726a3593f9bdcdd63cd8b9378e6d57021"
+      sha256: "0bdfcc5b54b09d7a92fa2df64a18470ec3588d3dad1d68b7eead9998c02a0310"
       url: "https://pub.dev"
     source: hosted
-    version: "6.6.0"
+    version: "6.7.0"
   yaml:
     dependency: transitive
     description:

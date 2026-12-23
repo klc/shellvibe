@@ -391,11 +391,31 @@ class TerminalSessionConnector {
   /// answers a scroll with `\x1b[<65;62;41M`, which it has no idea how to read
   /// and echoes back as `65;62;41M` across the prompt.
   ///
-  /// A soft reset (DECSTR) drops exactly those modes and leaves the scrollback
-  /// alone, so the session history above the reconnect survives.
+  /// A soft reset (DECSTR) leaves the scrollback alone, so the session history
+  /// above the reconnect survives. It also leaves the modes below alone, as
+  /// xterm does (since xterm3 6.7.0): only a full reset covers those, and that
+  /// one clears the scrollback, so they are reset one by one.
   void _resetTerminalForNewSession(Terminal terminal) {
     if (terminal.isUsingAltBuffer) terminal.useMainBuffer();
-    terminal.softReset();
+    terminal
+      ..softReset()
+      ..resetTabStops()
+      ..setMouseMode(MouseMode.none)
+      ..setMouseReportMode(MouseReportMode.normal)
+      ..setMouseShiftCaptureMode(false)
+      ..setAltBufferMouseScrollMode(false)
+      ..setReportFocusMode(false)
+      ..setBracketedPasteMode(false)
+      ..setReverseDisplayMode(false)
+      ..setSendReceiveMode(true)
+      ..setLineFeedMode(false)
+      ..setEnableColumnMode(false)
+      ..setSlowScrollMode(false)
+      ..setAutoRepeatMode(false)
+      ..setIgnoreKeypadWithNumLockMode(true)
+      ..setBackarrowKeyMode(false)
+      ..setAltEscPrefixMode(true)
+      ..setAltSendsEscapeMode(false);
   }
 
   /// Re-reads [tab]'s host row, and its identity when the host now points at a
