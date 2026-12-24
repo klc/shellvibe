@@ -685,6 +685,42 @@ void main() {
     }
   });
 
+  test('a write dressed up as a read is never simply allowed', () async {
+    for (final command in [
+      'ls &>/dev/null touch P',
+      r'find . -maxdepth 0 ${x:--exec} touch P {} +',
+      r'sort f ${x:--oP}',
+      'date -s 2001-01-01',
+      'git status',
+    ]) {
+      for (final (mode, runAs, action) in [
+        (McpAccessMode.readonly, null, PolicyAction.deny),
+        (McpAccessMode.guarded, null, PolicyAction.confirm),
+        (McpAccessMode.guarded, 'root', PolicyAction.confirm),
+        (McpAccessMode.autonomous, 'root', PolicyAction.confirm),
+      ]) {
+        final decision = await engine.evaluate(
+          ctx(command: command, mode: mode, runAs: runAs),
+          workspaceId: 'default',
+        );
+        expect(decision.action, action, reason: '$command $mode $runAs');
+      }
+    }
+  });
+
+  test('the session directory is part of what a command reads', () async {
+    for (final (cwd, action) in [
+      ('/srv/app', PolicyAction.allow),
+      ('/root/.ssh', PolicyAction.confirm),
+    ]) {
+      final decision = await engine.evaluate(
+        ctx(command: 'cat config', cwd: cwd, mode: McpAccessMode.autonomous),
+        workspaceId: 'default',
+      );
+      expect(decision.action, action, reason: cwd);
+    }
+  });
+
   group('a session running as another user (runAs)', () {
     Future<PolicyAction> actionOf(String command, McpAccessMode mode) async =>
         (await engine.evaluate(
