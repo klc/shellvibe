@@ -145,6 +145,11 @@ final class SyncSnapshotService {
   /// syncing to: a device that syncs only hosts still holds the rest, and a
   /// ground missing a category is one that no later snapshot or operation
   /// will fill in.
+  ///
+  /// [first] is for an account that has none. Another device writing its own
+  /// meanwhile comes back as a conflict rather than being written over: the
+  /// two devices would hold different sync keys, and the one written over
+  /// could never be read again.
   Future<CloudBackupUploadResult> write({
     required AppDatabase db,
     String? passphrase,
@@ -153,6 +158,7 @@ final class SyncSnapshotService {
     required int maxSizeBytes,
     required Uint8List syncKey,
     bool force = false,
+    bool first = false,
   }) async {
     final state = await db.syncJournal?.readState();
     final clock = state?.lastSeenClock ?? 0;
@@ -163,6 +169,7 @@ final class SyncSnapshotService {
       accountKey: accountKey,
       deviceId: deviceId,
       maxSizeBytes: maxSizeBytes,
+      expectedRevision: first ? 0 : null,
       force: force,
       scope: BackupScope.syncGround,
       syncKey: syncKey,

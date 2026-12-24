@@ -5,6 +5,7 @@ import '../../../core/sync/sync_engine.dart';
 import '../../../core/sync/sync_journal.dart';
 import '../../../features/vault/data/vault_key_service.dart';
 import '../../../shared/database/app_database.dart';
+import 'cloud_backup_service.dart';
 import 'sync_snapshot_service.dart';
 
 /// Why a join could not be completed.
@@ -28,6 +29,11 @@ enum SyncJoinProblem {
 
   /// The vault is locked, so identity secrets cannot be rewrapped.
   vaultLocked,
+
+  /// The account's snapshot carries another sync key than this device holds.
+  /// Not for the user to solve: the device takes the account's key and joins
+  /// again.
+  otherSyncKey,
 }
 
 /// Said wherever a device with only the account key meets an older ground.
@@ -180,6 +186,18 @@ final class SyncJoinService {
         message:
             'This account has no complete snapshot to start from. Take a full '
             'backup on a device that already has your data, then try again.',
+      );
+    }
+
+    // The key was settled when this device started, and another device may have
+    // written the account's first ground since -- this one's own attempt having
+    // failed, or lost the race. Carrying on with the old key would leave two
+    // devices that never read a word of each other's.
+    final carried = await found.ground?.syncKey?.extractBytes();
+    if (carried != null && !listEquals(carried, syncKey)) {
+      return const SyncJoinResult.failed(
+        problem: SyncJoinProblem.otherSyncKey,
+        message: 'Another device set this account up first. Joining it now.',
       );
     }
 
@@ -349,7 +367,26 @@ final class SyncJoinService {
       deviceId: deviceId,
       maxSizeBytes: maxSizeBytes,
       syncKey: syncKey,
+      first: true,
     );
+
+    if (written.failure == CloudBackupFailure.conflict) {
+      // Another device got there first. Its ground is the account's, and this
+      // device joins it like any other -- under its key, if they differ.
+      final theirs = await ground.readGround(
+        secret: secret,
+        accountKey: accountKey,
+      );
+      if (theirs.problem != SyncGroundProblem.none) {
+        return join(
+          secret: secret,
+          accountKey: accountKey,
+          deviceId: deviceId,
+          maxSizeBytes: maxSizeBytes,
+          syncKey: syncKey,
+        );
+      }
+    }
 
     if (!written.succeeded) {
       return SyncJoinResult.failed(

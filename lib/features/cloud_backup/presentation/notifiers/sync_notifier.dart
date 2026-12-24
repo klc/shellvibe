@@ -162,6 +162,10 @@ class SyncNotifier extends _$SyncNotifier {
   /// those rows have left.
   bool _reKeyed = false;
 
+  /// Operations turned up that this device's key does not open, and the
+  /// account's key has not been read to compare since.
+  bool _keyInDoubt = false;
+
   /// How many the join came across. The pass after it reports them: what the
   /// join read, that pass is not offered again.
   int _unreadableInJoin = 0;
@@ -443,8 +447,9 @@ class SyncNotifier extends _$SyncNotifier {
   ///
   /// The ground is only read while this device has not finished joining.
   /// After that the log itself reports the problem, through
-  /// [SyncResult.unreadable], and re-downloading a snapshot on every start to
-  /// re-confirm a key that has no way to change is a request nobody needs.
+  /// [SyncResult.unreadable], and that is when it is read again; see
+  /// [_holdsAnotherKey]. Downloading a snapshot on every start to re-confirm a
+  /// key that rarely changes is a request nobody needs.
   Future<Uint8List> _resolveSyncKey(
     CloudBackupStore store,
     SyncSnapshotService ground,
@@ -639,6 +644,12 @@ class SyncNotifier extends _$SyncNotifier {
             '[Sync] join refused: ${result.problem} ${result.message}',
           );
         }
+        if (result.problem == SyncJoinProblem.otherSyncKey) {
+          // Reading the ground again is where this device takes its key.
+          ref.invalidateSelf();
+
+          return;
+        }
         _publish((s) => s.copyWith(error: result.message));
 
         return;
@@ -829,6 +840,16 @@ class SyncNotifier extends _$SyncNotifier {
         final unreadable = result.unreadable + _unreadableInJoin;
         _unreadableInJoin = 0;
 
+        _keyInDoubt |= unreadable > 0;
+        if (_keyInDoubt && await _holdsAnotherKey()) {
+          // Durable, like the rest of the repair: the build that follows may
+          // be the next launch's.
+          await engine.journal.writeJoinState(SyncJoinState.none);
+          ref.invalidateSelf();
+
+          return;
+        }
+
         if (result.pulled > 0) {
           // The operations wrote straight to the database, so every list
           // notifier is still holding what it read at startup.
@@ -901,6 +922,27 @@ class SyncNotifier extends _$SyncNotifier {
         _publish((s) => s.copyWith(running: false, error: '$e'));
       }
     });
+  }
+
+  /// Whether the account's ground carries another sync key than this device
+  /// seals with.
+  ///
+  /// The one way two devices that had both finished joining under different
+  /// keys ever find out. Asked when the log turns up something unreadable,
+  /// and again on later passes until there is an answer.
+  Future<bool> _holdsAnotherKey() async {
+    try {
+      final found = await _ground!.readGround(
+        secret: _passphrase,
+        accountKey: await _accountKeys?.current(),
+      );
+      _keyInDoubt = false;
+      final carried = await found.ground?.syncKey?.extractBytes();
+
+      return carried != null && !listEquals(carried, _syncKey);
+    } on ApiFailure {
+      return false;
+    }
   }
 
   Future<({int clock, int? seq})> _cursorOf(SyncEngine engine) async {
@@ -995,6 +1037,7 @@ class SyncNotifier extends _$SyncNotifier {
     _joinStarted = false;
     _heldByVault = false;
     _reKeyed = false;
+    _keyInDoubt = false;
     _unreadableInJoin = 0;
     _rejoinedAfterExpiry = false;
   }
