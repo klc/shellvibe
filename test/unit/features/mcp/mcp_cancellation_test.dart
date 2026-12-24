@@ -366,6 +366,40 @@ void main() {
     });
   });
 
+  test('a remembered approval ends with read only access', () async {
+    await withServer(() async {
+      final session = await openSession('window-a');
+      Future<Map<String, Object?>?> run() => callTool(
+        'window-a',
+        'run_command',
+        {'sessionId': session, 'command': 'rm -rf ./cache'},
+      );
+      final first = run();
+      await until(() => prompts().isNotEmpty);
+      container
+          .read(approvalCoordinatorProvider)
+          .resolveCommand(
+            prompts().single.$1,
+            const ApprovalDecision(approved: true, scope: ApprovalScope.always),
+          );
+      expect((await first)!['isError'], isFalse);
+      expect((await run())!['isError'], isFalse, reason: 'remembered');
+
+      Future<void> limitTo(String mode) =>
+          (db.update(db.hosts)..where((h) => h.id.equals('host-a'))).write(
+            HostsCompanion(mcpDefaultMode: Value(mode)),
+          );
+      await limitTo('readonly');
+      final refused = await run();
+      expect(refused!['isError'], isTrue);
+      expect('$refused', contains('POLICY_DENIED'));
+
+      // It is held back, not forgotten.
+      await limitTo('guarded');
+      expect((await run())!['isError'], isFalse);
+    });
+  });
+
   test('a vault lock ends a session that is still opening', () async {
     await withServer(() async {
       connector.gate = Completer<void>();

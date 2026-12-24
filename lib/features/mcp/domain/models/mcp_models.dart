@@ -76,6 +76,25 @@ class PolicyDecision {
     this.hint,
     this.fromRememberedApproval = false,
   });
+
+  /// This decision under [mode], refused when only a remembered approval
+  /// allows it and [mode] is read only. The user said yes before the host or
+  /// the grant was limited, and read only runs nothing but plain reads.
+  PolicyDecision heldTo(McpAccessMode mode) {
+    if (!fromRememberedApproval ||
+        mode != McpAccessMode.readonly ||
+        category == RiskCategory.readonlySafe) {
+      return this;
+    }
+    return PolicyDecision(
+      action: PolicyAction.deny,
+      category: category,
+      message:
+          'This command was refused in ${mode.name} mode (category: '
+          '${category.wireName}). It was approved before access was limited '
+          'to read only.',
+    );
+  }
 }
 
 /// The context a command is judged in.

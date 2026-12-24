@@ -200,7 +200,7 @@ class OpenSessionTool with McpArgReaders implements McpToolHandler {
         connectionScopeId: ctx.connectionScopeId,
       ),
       workspaceId: ctx.workspaceId,
-    ));
+    )).heldTo(mode);
 
     Future<Never> refuse(String message) async {
       await _audit(

@@ -154,7 +154,7 @@ class RunCommandTool with McpArgReaders implements McpToolHandler {
     final decision = (await policyEngine.evaluate(
       commandContext,
       workspaceId: ctx.workspaceId,
-    ));
+    )).heldTo(mode);
 
     switch (decision.action) {
       case PolicyAction.deny:
