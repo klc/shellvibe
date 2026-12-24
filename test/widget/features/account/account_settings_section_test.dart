@@ -10,6 +10,7 @@ import 'package:shellvibe/core/api/api_exception.dart';
 import 'package:shellvibe/features/account/data/account_api.dart';
 import 'package:shellvibe/features/account/domain/account_session.dart';
 import 'package:shellvibe/features/account/presentation/notifiers/account_notifier.dart';
+import 'package:shellvibe/features/account/presentation/notifiers/browser_sign_in_notifier.dart';
 import 'package:shellvibe/features/account/presentation/widgets/account_settings_section.dart';
 import 'package:shellvibe/features/billing/domain/entitlement.dart';
 import 'package:shellvibe/features/billing/presentation/notifiers/entitlement_notifier.dart';
@@ -171,8 +172,8 @@ void main() {
 
   group('leaving during a sign-in', () {
     for (final fails in [false, true]) {
-      testWidgets('a sign-in that ${fails ? 'fails' : 'succeeds'} late is '
-          'ignored', (tester) async {
+      testWidgets('a sign-in that ${fails ? 'fails' : 'succeeds'} late '
+          'raises nothing', (tester) async {
         final gate = Completer<void>();
         tester.view.physicalSize = const Size(1080, 1920);
         tester.view.devicePixelRatio = 1.0;
@@ -209,8 +210,72 @@ void main() {
         await tester.pump();
 
         expect(tester.takeException(), isNull);
+        container.read(browserSignInProvider.notifier).cancel();
+        await tester.pump(_request.interval);
       });
     }
+
+    // What the vault locking does to this screen while the person is in the
+    // browser.
+    testWidgets('the wait goes on, and is still there on return', (
+      tester,
+    ) async {
+      tester.view.physicalSize = const Size(1080, 1920);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() => tester.view.resetPhysicalSize());
+      final notifier = _BrowserSignInNotifier(approveOnPoll: 2);
+      final container = ProviderContainer(
+        overrides: [
+          accountProvider.overrideWith(() => notifier),
+          entitlementProvider.overrideWith(
+            () => _StubEntitlementNotifier(
+              const EntitlementState(
+                entitlement: Entitlement.free,
+                source: EntitlementSource.server,
+              ),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+      Widget app({required bool locked}) => UncontrolledProviderScope(
+        container: container,
+        child: ShadTheme(
+          data: ShadThemeData(
+            colorScheme: const ShadSlateColorScheme.light(),
+            brightness: Brightness.light,
+          ),
+          child: MaterialApp(
+            home: locked
+                ? const SizedBox()
+                : const Scaffold(
+                    body: SingleChildScrollView(
+                      child: AccountSettingsSection(),
+                    ),
+                  ),
+          ),
+        ),
+      );
+
+      await tester.pumpWidget(app(locked: false));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('account_sign_in_button')));
+      await tester.pump();
+
+      await tester.pumpWidget(app(locked: true));
+      await tester.pump(_request.interval);
+      expect(notifier.polls, 1);
+      await tester.pumpWidget(app(locked: false));
+      await tester.pump();
+      expect(find.text('ABCD-EFGH'), findsOneWidget);
+
+      await tester.pumpWidget(app(locked: true));
+      await tester.pump(_request.interval);
+      await tester.pumpWidget(app(locked: false));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('account_sign_out_button')), findsOneWidget);
+    });
   });
 
   group('session expired', () {
