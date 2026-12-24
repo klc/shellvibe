@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -109,5 +110,51 @@ void main() {
       client.close(force: true);
       await transport.stop();
     }
+  });
+
+  test('a request still being checked when the server stops is not handled, '
+      'and a notification reaches its handler', () async {
+    final handled = <String>[];
+    Completer<void>? checking;
+    final transport = McpHttpTransport(
+      onRequest: (_, request, _) async {
+        handled.add(request.method);
+        return const {};
+      },
+      onNotification: (_, notification, connection) =>
+          handled.add('${notification.method} $connection'),
+      authenticate: (_) async {
+        await checking?.future;
+        return 'client';
+      },
+      startPort: 0,
+    );
+    final port = await transport.start();
+    final client = HttpClient();
+    addTearDown(() => client.close(force: true));
+    Future<void> post(Map<String, Object?> message) async {
+      final req = await client.post('127.0.0.1', port, '/mcp');
+      req.headers
+        ..set(HttpHeaders.authorizationHeader, 'Bearer t')
+        ..set(McpHttpTransport.connectionHeader, 'window-a')
+        ..contentType = ContentType.json;
+      req.write(jsonEncode({'jsonrpc': '2.0', ...message}));
+      await (await req.close()).drain<void>();
+    }
+
+    await post({'method': McpMethod.cancelled});
+    expect(handled, ['${McpMethod.cancelled} window-a']);
+
+    checking = Completer<void>();
+    final dropped = expectLater(
+      post({'id': 1, 'method': 'x'}),
+      throwsA(isA<IOException>()),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    await transport.stop();
+    await dropped;
+    checking.complete();
+    await pumpEventQueue();
+    expect(handled, hasLength(1));
   });
 }

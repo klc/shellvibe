@@ -183,13 +183,11 @@ void main() {
     await channel.endRemotely(0);
 
     expect(await run, ('restarted\n', 0));
-    // The next step runs in the reopened shell.
-    final (output, exitCode) = await session.run(
-      'echo next',
-      const Duration(seconds: 5),
+    // The next step must not run in a shell without the earlier exports.
+    await expectLater(
+      session.run('echo next', const Duration(seconds: 5)),
+      throwsA(isA<ShellLostException>()),
     );
-    expect(exitCode, 0);
-    expect(output, isEmpty);
     await session.close();
   });
 

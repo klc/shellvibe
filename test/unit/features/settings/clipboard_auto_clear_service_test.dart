@@ -15,16 +15,18 @@ void main() {
   setUp(() {
     mockClipboardContent = null;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(SystemChannels.platform, (MethodCall methodCall) async {
-      if (methodCall.method == 'Clipboard.setData') {
-        final Map? map = methodCall.arguments as Map?;
-        mockClipboardContent = map?['text'] as String?;
-        return null;
-      } else if (methodCall.method == 'Clipboard.getData') {
-        return <String, dynamic>{'text': mockClipboardContent};
-      }
-      return null;
-    });
+        .setMockMethodCallHandler(SystemChannels.platform, (
+          MethodCall methodCall,
+        ) async {
+          if (methodCall.method == 'Clipboard.setData') {
+            final Map? map = methodCall.arguments as Map?;
+            mockClipboardContent = map?['text'] as String?;
+            return null;
+          } else if (methodCall.method == 'Clipboard.getData') {
+            return <String, dynamic>{'text': mockClipboardContent};
+          }
+          return null;
+        });
 
     service = ClipboardAutoClearService();
   });
@@ -62,38 +64,44 @@ void main() {
       expect(wasCleared, isFalse);
     });
 
-    test('clears clipboard when timer expires and content matches sensitiveData', () async {
-      bool wasCleared = false;
-      await service.copyAndScheduleClear(
-        'SecretPassword123',
-        duration: const Duration(milliseconds: 50),
-        onCleared: () => wasCleared = true,
-      );
+    test(
+      'clears clipboard when timer expires and content matches sensitiveData',
+      () async {
+        bool wasCleared = false;
+        await service.copyAndScheduleClear(
+          'SecretPassword123',
+          duration: const Duration(milliseconds: 50),
+          onCleared: () => wasCleared = true,
+        );
 
-      await Future.delayed(const Duration(milliseconds: 200));
+        await Future.delayed(const Duration(milliseconds: 200));
 
-      final currentData = await Clipboard.getData(Clipboard.kTextPlain);
-      expect(currentData?.text, equals(''));
-      expect(wasCleared, isTrue);
-    });
+        final currentData = await Clipboard.getData(Clipboard.kTextPlain);
+        expect(currentData?.text, equals(''));
+        expect(wasCleared, isTrue);
+      },
+    );
 
-    test('does NOT clear clipboard when timer expires if user copied different data', () async {
-      bool wasCleared = false;
-      await service.copyAndScheduleClear(
-        'SecretPassword123',
-        duration: const Duration(milliseconds: 50),
-        onCleared: () => wasCleared = true,
-      );
+    test(
+      'does NOT clear clipboard when timer expires if user copied different data',
+      () async {
+        bool wasCleared = false;
+        await service.copyAndScheduleClear(
+          'SecretPassword123',
+          duration: const Duration(milliseconds: 50),
+          onCleared: () => wasCleared = true,
+        );
 
-      // User copies something else
-      await Clipboard.setData(const ClipboardData(text: 'OtherUserContent'));
+        // User copies something else
+        await Clipboard.setData(const ClipboardData(text: 'OtherUserContent'));
 
-      await Future.delayed(const Duration(milliseconds: 200));
+        await Future.delayed(const Duration(milliseconds: 200));
 
-      final currentData = await Clipboard.getData(Clipboard.kTextPlain);
-      expect(currentData?.text, equals('OtherUserContent'));
-      expect(wasCleared, isFalse);
-    });
+        final currentData = await Clipboard.getData(Clipboard.kTextPlain);
+        expect(currentData?.text, equals('OtherUserContent'));
+        expect(wasCleared, isFalse);
+      },
+    );
 
     test('clearNow clears a pending secret before its timer', () async {
       await service.copyAndScheduleClear('SecretPassword123');
@@ -170,6 +178,98 @@ void main() {
           (await Clipboard.getData(Clipboard.kTextPlain))?.text,
           'SecretPassword123',
         );
+      });
+    });
+
+    // Android 10+ refuses the clipboard to an app that is not in front.
+    group('a clipboard that cannot be read in the background', () {
+      final binding = TestWidgetsFlutterBinding.instance;
+      var inFront = true;
+
+      void move(List<AppLifecycleState> states) {
+        for (final state in states) {
+          inFront = state == AppLifecycleState.resumed;
+          binding.handleAppLifecycleStateChanged(state);
+        }
+      }
+
+      const leave = [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+      ];
+      const comeBack = [
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ];
+
+      setUp(() {
+        inFront = true;
+        binaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (
+          call,
+        ) async {
+          if (call.method == 'Clipboard.setData') {
+            mockClipboardContent = (call.arguments as Map)['text'] as String?;
+          } else if (call.method == 'Clipboard.getData') {
+            return inFront ? {'text': mockClipboardContent} : null;
+          }
+          return null;
+        });
+        move([AppLifecycleState.resumed]);
+      });
+      tearDown(binding.resetInternalState);
+
+      test('is cleared once the app is back', () async {
+        var cleared = 0;
+        await service.copyAndScheduleClear(
+          'SecretPassword123',
+          duration: const Duration(milliseconds: 10),
+          onCleared: () => cleared++,
+        );
+        move(leave);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(mockClipboardContent, 'SecretPassword123');
+
+        move(comeBack);
+        await Future<void>.delayed(Duration.zero);
+
+        expect(mockClipboardContent, '');
+        expect(cleared, 1);
+      });
+
+      test('a vault lock in the background is made up for too', () async {
+        await service.copyAndScheduleClear('SecretPassword123');
+        move(leave);
+        await service.clearNow();
+
+        move(comeBack);
+        await Future<void>.delayed(Duration.zero);
+
+        expect(mockClipboardContent, '');
+      });
+
+      test('what the user copied meanwhile stays', () async {
+        await service.copyAndScheduleClear(
+          'SecretPassword123',
+          duration: const Duration(milliseconds: 10),
+        );
+        move(leave);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        mockClipboardContent = 'OtherUserContent';
+
+        move(comeBack);
+        await Future<void>.delayed(Duration.zero);
+
+        expect(mockClipboardContent, 'OtherUserContent');
+      });
+
+      test('coming back early leaves the timer to do it', () async {
+        await service.copyAndScheduleClear('SecretPassword123');
+        move([...leave, ...comeBack]);
+        await Future<void>.delayed(Duration.zero);
+
+        expect(mockClipboardContent, 'SecretPassword123');
       });
     });
 

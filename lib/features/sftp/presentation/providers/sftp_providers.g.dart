@@ -166,24 +166,56 @@ final class TransferQueueStreamProvider
 String _$transferQueueStreamHash() =>
     r'b14b1f9d58eddd63be2303b43ac5b9638a0bee88';
 
-@ProviderFor(SftpNotifier)
-final sftpProvider = SftpNotifierProvider._();
+/// The remote side of the file transfer screen, one per terminal tab.
+///
+/// Keyed by the tab because every operation here runs on whatever client the
+/// state holds: with one shared state, a screen opened for tab B while B was
+/// still connecting listed, and deleted, tab A's files under B's name.
+///
+/// Kept alive while a client is attached, so transfers and the folder the
+/// user was in survive leaving the screen; dropped once that client is gone.
 
+@ProviderFor(SftpNotifier)
+final sftpProvider = SftpNotifierFamily._();
+
+/// The remote side of the file transfer screen, one per terminal tab.
+///
+/// Keyed by the tab because every operation here runs on whatever client the
+/// state holds: with one shared state, a screen opened for tab B while B was
+/// still connecting listed, and deleted, tab A's files under B's name.
+///
+/// Kept alive while a client is attached, so transfers and the folder the
+/// user was in survive leaving the screen; dropped once that client is gone.
 final class SftpNotifierProvider
     extends $NotifierProvider<SftpNotifier, SftpState> {
-  SftpNotifierProvider._()
-    : super(
-        from: null,
-        argument: null,
-        retry: null,
-        name: r'sftpProvider',
-        isAutoDispose: false,
-        dependencies: null,
-        $allTransitiveDependencies: null,
-      );
+  /// The remote side of the file transfer screen, one per terminal tab.
+  ///
+  /// Keyed by the tab because every operation here runs on whatever client the
+  /// state holds: with one shared state, a screen opened for tab B while B was
+  /// still connecting listed, and deleted, tab A's files under B's name.
+  ///
+  /// Kept alive while a client is attached, so transfers and the folder the
+  /// user was in survive leaving the screen; dropped once that client is gone.
+  SftpNotifierProvider._({
+    required SftpNotifierFamily super.from,
+    required String? super.argument,
+  }) : super(
+         retry: null,
+         name: r'sftpProvider',
+         isAutoDispose: true,
+         dependencies: null,
+         $allTransitiveDependencies: null,
+       );
 
   @override
   String debugGetCreateSourceHash() => _$sftpNotifierHash();
+
+  @override
+  String toString() {
+    return r'sftpProvider'
+        ''
+        '($argument)';
+  }
 
   @$internal
   @override
@@ -196,12 +228,77 @@ final class SftpNotifierProvider
       providerOverride: $SyncValueProvider<SftpState>(value),
     );
   }
+
+  @override
+  bool operator ==(Object other) {
+    return other is SftpNotifierProvider && other.argument == argument;
+  }
+
+  @override
+  int get hashCode {
+    return argument.hashCode;
+  }
 }
 
-String _$sftpNotifierHash() => r'8ed0bb1f53c7147ba64ed636cc9054049642d580';
+String _$sftpNotifierHash() => r'3e2f824c15f7231349f9045d142e74fc647dc259';
+
+/// The remote side of the file transfer screen, one per terminal tab.
+///
+/// Keyed by the tab because every operation here runs on whatever client the
+/// state holds: with one shared state, a screen opened for tab B while B was
+/// still connecting listed, and deleted, tab A's files under B's name.
+///
+/// Kept alive while a client is attached, so transfers and the folder the
+/// user was in survive leaving the screen; dropped once that client is gone.
+
+final class SftpNotifierFamily extends $Family
+    with
+        $ClassFamilyOverride<
+          SftpNotifier,
+          SftpState,
+          SftpState,
+          SftpState,
+          String?
+        > {
+  SftpNotifierFamily._()
+    : super(
+        retry: null,
+        name: r'sftpProvider',
+        dependencies: null,
+        $allTransitiveDependencies: null,
+        isAutoDispose: true,
+      );
+
+  /// The remote side of the file transfer screen, one per terminal tab.
+  ///
+  /// Keyed by the tab because every operation here runs on whatever client the
+  /// state holds: with one shared state, a screen opened for tab B while B was
+  /// still connecting listed, and deleted, tab A's files under B's name.
+  ///
+  /// Kept alive while a client is attached, so transfers and the folder the
+  /// user was in survive leaving the screen; dropped once that client is gone.
+
+  SftpNotifierProvider call(String? sessionId) =>
+      SftpNotifierProvider._(argument: sessionId, from: this);
+
+  @override
+  String toString() => r'sftpProvider';
+}
+
+/// The remote side of the file transfer screen, one per terminal tab.
+///
+/// Keyed by the tab because every operation here runs on whatever client the
+/// state holds: with one shared state, a screen opened for tab B while B was
+/// still connecting listed, and deleted, tab A's files under B's name.
+///
+/// Kept alive while a client is attached, so transfers and the folder the
+/// user was in survive leaving the screen; dropped once that client is gone.
 
 abstract class _$SftpNotifier extends $Notifier<SftpState> {
-  SftpState build();
+  late final _$args = ref.$arg as String?;
+  String? get sessionId => _$args;
+
+  SftpState build(String? sessionId);
   @$mustCallSuper
   @override
   WhenComplete runBuild() {
@@ -211,6 +308,59 @@ abstract class _$SftpNotifier extends $Notifier<SftpState> {
             as $ClassProviderElement<
               AnyNotifier<SftpState, SftpState>,
               SftpState,
+              Object?,
+              Object?
+            >;
+    return element.handleCreate(ref, () => build(_$args));
+  }
+}
+
+@ProviderFor(LocalFilesNotifier)
+final localFilesProvider = LocalFilesNotifierProvider._();
+
+final class LocalFilesNotifierProvider
+    extends $NotifierProvider<LocalFilesNotifier, LocalFilesState> {
+  LocalFilesNotifierProvider._()
+    : super(
+        from: null,
+        argument: null,
+        retry: null,
+        name: r'localFilesProvider',
+        isAutoDispose: false,
+        dependencies: null,
+        $allTransitiveDependencies: null,
+      );
+
+  @override
+  String debugGetCreateSourceHash() => _$localFilesNotifierHash();
+
+  @$internal
+  @override
+  LocalFilesNotifier create() => LocalFilesNotifier();
+
+  /// {@macro riverpod.override_with_value}
+  Override overrideWithValue(LocalFilesState value) {
+    return $ProviderOverride(
+      origin: this,
+      providerOverride: $SyncValueProvider<LocalFilesState>(value),
+    );
+  }
+}
+
+String _$localFilesNotifierHash() =>
+    r'0b8429fda3a41919350774f39f0637fc853441dc';
+
+abstract class _$LocalFilesNotifier extends $Notifier<LocalFilesState> {
+  LocalFilesState build();
+  @$mustCallSuper
+  @override
+  WhenComplete runBuild() {
+    final ref = this.ref as $Ref<LocalFilesState, LocalFilesState>;
+    final element =
+        ref.element
+            as $ClassProviderElement<
+              AnyNotifier<LocalFilesState, LocalFilesState>,
+              LocalFilesState,
               Object?,
               Object?
             >;

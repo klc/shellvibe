@@ -107,15 +107,11 @@ final class DeviceLinkClient {
     }
   }
 
+  /// Whether the code has run out is the desktop's to say, by the clock that
+  /// issued it: this device's own may be ahead, and saw every code as expired.
   Future<DeviceLinkClientConnection> connectToQrPayload(
     DeviceLinkQrPayload payload,
   ) {
-    if (!payload.expiresAt.isAfter(DateTime.now().toUtc())) {
-      throw const DeviceLinkTransportException(
-        'qr_expired',
-        'Device Link QR payload has expired',
-      );
-    }
     final hosts = <String>{...payload.addresses, payload.mdns, payload.host};
     return connect(
       hosts

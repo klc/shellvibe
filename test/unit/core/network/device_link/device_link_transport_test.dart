@@ -127,6 +127,28 @@ void main() {
     timeout: const Timeout(_timeout),
   );
 
+  test('a phone whose clock is ahead can still use a code', () async {
+    final issued = await server.createPairingPayload(
+      addresses: const ['127.0.0.1'],
+    );
+    final connection = await DeviceLinkClient(connectionTimeout: _timeout)
+        .connectToQrPayload(
+          DeviceLinkQrPayload(
+            version: issued.version,
+            host: issued.host,
+            addresses: issued.addresses,
+            mdns: issued.mdns,
+            port: issued.port,
+            spki: issued.spki,
+            token: issued.token,
+            expiresAt: DateTime.now().toUtc().subtract(
+              const Duration(minutes: 5),
+            ),
+          ),
+        );
+    await connection.close();
+  });
+
   test('rejects a wrong SPKI pin against the live server', () async {
     expect(
       () => DeviceLinkClient(connectionTimeout: _timeout).connect([
@@ -784,29 +806,44 @@ void main() {
     timeout: const Timeout(_timeout),
   );
 
-  test('closes a connection that never says hello', () async {
+  test('closes a connection that never authenticates', () async {
+    const limit = Duration(milliseconds: 200);
     final strict = DeviceLinkServer(
       identity: identity,
       hostName: 'test-host',
       appVersion: 'test',
       pairedDeviceAuthenticator: devices.authenticate,
-      pairedDevicePersister: devices.save,
-      helloTimeout: const Duration(milliseconds: 200),
+      // Hashing the new secret can outlast the timer; the token already
+      // vouched for the peer by then.
+      pairedDevicePersister: (device) async {
+        await Future<void>.delayed(limit * 2);
+        devices.save(device);
+      },
+      helloTimeout: limit,
     );
     await strict.start();
     addTearDown(strict.close);
 
     final silent = await _connect(identity, strict.port);
     addTearDown(silent.close);
+    // Hello proves nothing. A peer that stops there could keep one message
+    // open forever, growing in this process's memory with every fragment.
     final greeted = await _connect(identity, strict.port);
     addTearDown(greeted.close);
     await greeted.sendHello(
       const DeviceLinkHello(deviceId: 'phone-greeted', deviceName: 'Phone'),
     );
-    await greeted.nextControl(timeout: _timeout);
+    final payload = await strict.createPairingPayload(
+      addresses: const ['127.0.0.1'],
+    );
+    final paired = await _connect(identity, strict.port);
+    addTearDown(paired.close);
+    await _pair(paired, payload.token, 'phone-paired');
 
     await _waitForClosed(silent);
-    expect(greeted.isClosed, isFalse);
+    await _waitForClosed(greeted);
+    await Future<void>.delayed(limit * 2);
+    expect(paired.isClosed, isFalse);
   }, timeout: const Timeout(_timeout));
 
   test('caps the connections one address may hold open', () async {

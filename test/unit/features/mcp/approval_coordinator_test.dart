@@ -356,6 +356,86 @@ void main() {
     ]);
   });
 
+  group('a cancelled call', () {
+    late McpCancellation cancellation;
+    setUp(() => cancellation = McpCancellation());
+
+    Map<String, Future<bool> Function()> requests() => {
+      'command': () async => (await coordinator.requestCommandApproval(
+        CommandApprovalRequest(
+          clientId: 'c',
+          clientName: 'n',
+          hostId: 'h',
+          hostLabel: 'l',
+          command: 'rm x',
+          cwd: '/',
+          category: RiskCategory.destructiveFs,
+          canRemember: true,
+          cancellation: cancellation,
+        ),
+      )).approved,
+      'runbook': () async => (await coordinator.requestRunbookApproval(
+        RunbookApprovalRequest(
+          clientId: 'c',
+          clientName: 'n',
+          runbookTitle: 't',
+          steps: const [],
+          hosts: const [],
+          strategyLabel: 's',
+          cancellation: cancellation,
+        ),
+      )).approved,
+      'host add': () async => (await coordinator.requestHostAdd(
+        HostAddRequest(
+          clientId: 'c',
+          clientName: 'n',
+          label: 'l',
+          hostname: 'h',
+          port: 22,
+          cancellation: cancellation,
+        ),
+      )).approved,
+      'host access': () async {
+        final result = await coordinator.requestHostAccess(
+          HostAccessRequest(
+            clientId: 'c',
+            clientName: 'n',
+            workspaceId: 'w',
+            reason: 'r',
+            candidates: _hostAccessRequest().candidates,
+            cancellation: cancellation,
+          ),
+        );
+        // Not "user_denied", which would start a cooldown.
+        expect(result.denied.map((d) => d.reason).toSet(), {'cancelled'});
+        return result.granted.isNotEmpty;
+      },
+    };
+
+    int pending() =>
+        coordinator.currentCommands.length +
+        coordinator.currentRunbooks.length +
+        coordinator.currentHostAdds.length +
+        coordinator.currentHostAccess.length;
+
+    for (final kind in ['command', 'runbook', 'host add', 'host access']) {
+      test('refuses its $kind prompt and takes it down', () async {
+        final answer = requests()[kind]!();
+        expect(pending(), 1);
+        cancellation.cancel();
+        expect(await answer, isFalse);
+        expect(pending(), 0);
+      });
+
+      test('never puts a $kind prompt up', () async {
+        cancellation.cancel();
+        final answer = requests()[kind]!();
+        expect(pending(), 0);
+        expect(await answer, isFalse);
+      });
+    }
+  });
+
   test('dispose resolves anything still pending rather than hanging', () async {
     final coordinator = ApprovalCoordinator();
     final future = coordinator.requestCommandApproval(_commandRequest());

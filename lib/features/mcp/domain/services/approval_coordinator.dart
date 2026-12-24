@@ -152,7 +152,9 @@ class _PendingHostAccess extends _Pending<HostAccessResult> {
 /// to [ApprovalDecision.denied]; an unanswered host-access request resolves
 /// to every candidate denied with reason `"timeout"`. An unanswered prompt
 /// is a refusal, never a grant — the agent can always ask again, but a
-/// command that ran unattended on a production host cannot be un-run.
+/// command that ran unattended on a production host cannot be un-run. A
+/// request whose call is cancelled (`McpCancellation`) is refused the same
+/// way, at once: nobody is left to receive the answer.
 class ApprovalCoordinator {
   final Uuid _uuid = const Uuid();
 
@@ -207,12 +209,21 @@ class ApprovalCoordinator {
     CommandApprovalRequest request, {
     Duration timeout = const Duration(seconds: 120),
   }) {
+    final cancellation = request.cancellation;
+    if (cancellation?.isCancelled ?? false) {
+      return Future.value(ApprovalDecision.denied);
+    }
     final id = _uuid.v4();
     final entry = _commands[id] = _PendingCommand(
       id,
       timeout,
       () => _completeCommand(id, ApprovalDecision.denied),
       request,
+    );
+    unawaited(
+      cancellation?.whenCancelled.then(
+        (_) => _completeCommand(id, ApprovalDecision.denied),
+      ),
     );
     _emitCommands();
     return entry.completer.future;
@@ -226,12 +237,21 @@ class ApprovalCoordinator {
     RunbookApprovalRequest request, {
     Duration timeout = const Duration(seconds: 120),
   }) {
+    final cancellation = request.cancellation;
+    if (cancellation?.isCancelled ?? false) {
+      return Future.value(RunbookApprovalDecision.denied);
+    }
     final id = _uuid.v4();
     final entry = _runbooks[id] = _PendingRunbook(
       id,
       timeout,
       () => _completeRunbook(id, RunbookApprovalDecision.denied),
       request,
+    );
+    unawaited(
+      cancellation?.whenCancelled.then(
+        (_) => _completeRunbook(id, RunbookApprovalDecision.denied),
+      ),
     );
     _emitRunbooks();
     return entry.completer.future;
@@ -261,12 +281,21 @@ class ApprovalCoordinator {
     HostAddRequest request, {
     Duration timeout = const Duration(seconds: 120),
   }) {
+    final cancellation = request.cancellation;
+    if (cancellation?.isCancelled ?? false) {
+      return Future.value(HostAddDecision.denied);
+    }
     final id = _uuid.v4();
     final entry = _hostAdds[id] = _PendingHostAdd(
       id,
       timeout,
       () => _completeHostAdd(id, HostAddDecision.denied),
       request,
+    );
+    unawaited(
+      cancellation?.whenCancelled.then(
+        (_) => _completeHostAdd(id, HostAddDecision.denied),
+      ),
     );
     _emitHostAdds();
     return entry.completer.future;
@@ -295,12 +324,21 @@ class ApprovalCoordinator {
     HostAccessRequest request, {
     Duration timeout = const Duration(seconds: 120),
   }) {
+    final cancellation = request.cancellation;
+    if (cancellation?.isCancelled ?? false) {
+      return Future.value(_allDenied(request, 'cancelled'));
+    }
     final id = _uuid.v4();
     final entry = _hostAccess[id] = _PendingHostAccess(
       id,
       timeout,
       () => _completeHostAccess(id, _allDenied(request, 'timeout')),
       request,
+    );
+    unawaited(
+      cancellation?.whenCancelled.then(
+        (_) => _completeHostAccess(id, _allDenied(request, 'cancelled')),
+      ),
     );
     _emitHostAccess();
     return entry.completer.future;

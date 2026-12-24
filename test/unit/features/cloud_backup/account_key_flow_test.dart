@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -8,6 +9,7 @@ import 'package:shellvibe/core/api/api_client.dart';
 import 'package:shellvibe/core/sync/account_key.dart';
 import 'package:shellvibe/core/sync/backup_scope_store.dart';
 import 'package:shellvibe/core/sync/e2ee_cloud_sync_service.dart';
+import 'package:shellvibe/core/sync/sync_journal.dart';
 import 'package:shellvibe/features/cloud_backup/data/account_key_api.dart';
 import 'package:shellvibe/features/cloud_backup/data/cloud_backup_store.dart';
 import 'package:shellvibe/features/cloud_backup/domain/device_handoff_service.dart';
@@ -299,6 +301,225 @@ void main() {
     expect(await hosts(desktop), contains('phone-host'));
   });
 
+  test('a device opened offline syncs once the network is back', () async {
+    var container = await desktop.wake();
+    await switchSyncOn();
+    await (await backup(
+      container,
+    )).configure(passphrase: passphrase, recoveryCode: recoveryCode);
+    await joined(container);
+    await desktop.sleep();
+
+    server.offline = true;
+    container = await desktop.wake();
+    container.listen(syncProvider, (_, _) {});
+    final started = await container.read(syncProvider.future);
+    expect(started.blocker, isNull);
+    await desktop.db.addHost('added-offline');
+    await container.read(syncProvider.notifier).syncNow();
+    expect(server.operations, isEmpty);
+
+    server.offline = false;
+    await container.read(syncProvider.notifier).syncNow();
+    expect(server.operations, isNotEmpty);
+    expect(container.read(syncProvider).requireValue.error, isNull);
+  });
+
+  test(
+    'a device opened offline sends nothing once the account was reset',
+    () async {
+      var container = await desktop.wake();
+      await switchSyncOn();
+      await (await backup(
+        container,
+      )).configure(passphrase: passphrase, recoveryCode: recoveryCode);
+      await joined(container);
+      await desktop.sleep();
+
+      server.offline = true;
+      container = await desktop.wake();
+      container.listen(syncProvider, (_, _) {});
+      await container.read(syncProvider.future);
+      await desktop.db.addHost('added-offline');
+      await container.read(syncProvider.notifier).syncNow();
+
+      // Set up again from another device while this one was away.
+      await _publishKey(server, passphrase: passphrase);
+      server.offline = false;
+      await container.read(syncProvider.notifier).syncNow();
+
+      expect(
+        container.read(syncProvider).requireValue.blocker,
+        SyncBlocker.accountKeyMismatch,
+      );
+      expect(server.operations, isEmpty);
+    },
+  );
+
+  test('a device that was offline before it ever joined joins later', () async {
+    final container = await desktop.wake();
+    await setUpTheOldWay();
+    await switchSyncOn();
+    server.offline = true;
+    container.listen(syncProvider, (_, _) {});
+
+    final held = await container.read(syncProvider.future);
+    expect(held.error, isNotNull);
+
+    server.offline = false;
+    await container.read(syncProvider.notifier).syncNow();
+    await joined(container);
+    expect(server.head('sync'), isNotNull);
+  });
+
+  /// Two devices under one account, both joined, the desktop asleep last.
+  Future<Uint8List> twoDevices() async {
+    var container = await desktop.wake();
+    await switchSyncOn();
+    await (await backup(
+      container,
+    )).configure(passphrase: passphrase, recoveryCode: recoveryCode);
+    await joined(container);
+    final key = await handedOver(container);
+    await desktop.sleep();
+
+    container = await phone.wake();
+    await switchSyncOn();
+    expect(await (await backup(container)).adoptAccountKey(key), isNull);
+    await joined(container);
+    await phone.sleep();
+
+    return key;
+  }
+
+  /// Removes the device awake now from the account and adds it back.
+  Future<void> removedAndAddedAgain(ProviderContainer container) async {
+    final setup = await backup(container);
+    await setup.forgetOnThisDevice();
+    await backup(container);
+    expect(await setup.unlockExisting(secret: passphrase), isTrue);
+    await joined(container);
+  }
+
+  Future<Map<String, String>> labels(_Device device) async => {
+    for (final h in await device.db.select(device.db.hosts).get())
+      h.id: h.label,
+  };
+
+  test('removing a device and adding it again undoes nothing', () async {
+    // The snapshot was written before any of these changes. Merged in again
+    // it put the old label back, brought the deleted host back, and the next
+    // edit spread both to the phone.
+    await desktop.db.addHost('h');
+    await desktop.db.addHost('gone');
+    await twoDevices();
+
+    var container = await desktop.wake();
+    await joined(container);
+    await desktop.db.hostsDao.updateHostById(
+      'h',
+      const HostsCompanion(label: Value('sent')),
+    );
+    await desktop.db.hostsDao.deleteHost('gone');
+    await container.read(syncProvider.notifier).syncNow();
+    await desktop.db.addHost('never-sent');
+
+    await removedAndAddedAgain(container);
+    final expected = {'h': 'sent', 'never-sent': 'never-sent'};
+    expect(await labels(desktop), expected);
+
+    await desktop.db.hostsDao.updateHostById(
+      'h',
+      const HostsCompanion(port: Value(2222)),
+    );
+    await container.read(syncProvider.notifier).syncNow();
+    await desktop.sleep();
+
+    container = await phone.wake();
+    await joined(container);
+    expect(await labels(phone), expected);
+  });
+
+  test('identities a vault reset emptied take the account\'s copy, and empty '
+      'no other device', () async {
+    await desktop.db.addIdentity('in-ground');
+    await twoDevices();
+
+    // Written after the snapshot, so only the log carries the secrets.
+    var container = await desktop.wake();
+    await joined(container);
+    final vault = container.read(vaultRepositoryProvider);
+    Future<void> save(String id, String? password) => vault.saveIdentity(
+      id: id,
+      workspaceId: 'default',
+      title: id,
+      username: 'root',
+      authType: 'password',
+      password: password,
+    );
+    await desktop.db.addIdentity('in-log');
+    await desktop.db.addIdentity('no-secret');
+    await save('in-ground', 'pw');
+    await save('in-log', 'pw');
+    // Never had one, which is nothing a reset did.
+    await save('no-secret', null);
+    await container.read(syncProvider.notifier).syncNow();
+
+    // What `resetVault` leaves behind: the rows emptied, at clock zero.
+    await desktop.db.discardVaultSecrets();
+    await desktop.db.customStatement(
+      "UPDATE sync_entity_versions SET logical_clock = 0 "
+      "WHERE entity_type IN ('identities', 'vault_env_vars')",
+    );
+    await desktop.db.syncJournal!.writeJoinState(SyncJoinState.none);
+    await removedAndAddedAgain(container);
+
+    Future<Map<String, String?>> passwords(ProviderContainer container) async =>
+        {
+          for (final i
+              in await container
+                  .read(vaultRepositoryProvider)
+                  .getAllIdentities(decryptSecrets: true))
+            i.id: i.password,
+        };
+    final expected = {'in-ground': 'pw', 'in-log': 'pw', 'no-secret': null};
+    expect(await passwords(container), expected);
+    await desktop.sleep();
+
+    container = await phone.wake();
+    await joined(container);
+    expect(await passwords(container), expected);
+  });
+
+  test('a device joins by code though the only other one syncs less', () async {
+    // It may not write a snapshot from its own rows, and the old one opens
+    // with the passphrase alone. Nobody was left to bring it forward.
+    await seedOldGround();
+    var container = await desktop.wake();
+    await setUpTheOldWay();
+    await switchSyncOn();
+    await BackupScopeStore(storage: SecureStorageService()).write(
+      BackupTarget.autoSync,
+      BackupScope.of(const [BackupCategory.hosts, BackupCategory.identities]),
+    );
+    await backup(container);
+    await until(() => store().hasAccountKey());
+    await joined(container);
+    await eventually(
+      () => server.head('sync')!['schema_version'] == 5,
+      reason: 'the snapshot was never sealed under the account key',
+    );
+    expect(server.head('sync')!['device_id'], 'other-device');
+    final key = await handedOver(container);
+    await desktop.sleep();
+
+    container = await phone.wake();
+    await switchSyncOn();
+    expect(await (await backup(container)).adoptAccountKey(key), isNull);
+    await joined(container);
+    expect(await hosts(phone), contains('old-host'));
+  });
+
   test('a key from another account is turned away', () async {
     var container = await desktop.wake();
     await backup(container);
@@ -515,6 +736,17 @@ final class _Device {
 }
 
 extension on AppDatabase {
+  Future<void> addIdentity(String id) => identitiesDao.insertIdentity(
+    IdentitiesCompanion.insert(
+      id: id,
+      workspaceId: 'default',
+      title: id,
+      username: 'root',
+      authType: 'password',
+      createdAt: DateTime.now(),
+    ),
+  );
+
   Future<void> addHost(String id) => hostsDao.insertHost(
     HostsCompanion.insert(
       id: id,

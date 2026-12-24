@@ -13,14 +13,9 @@ class _FakeSftp implements SftpClient {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-class _ConnectedTo extends SftpNotifier {
-  _ConnectedTo(this.sessionId);
-
-  final String sessionId;
-
+class _Connected extends SftpNotifier {
   @override
-  SftpState build() =>
-      SftpState(remoteClient: _FakeSftp(), remoteSessionId: sessionId);
+  SftpState build(String? sessionId) => SftpState(remoteClient: _FakeSftp());
 }
 
 const _failed = TransferItem(
@@ -38,9 +33,7 @@ void main() {
   Future<void> pump(WidgetTester tester, String connectedTab) =>
       tester.pumpWidget(
         ProviderScope(
-          overrides: [
-            sftpProvider.overrideWith(() => _ConnectedTo(connectedTab)),
-          ],
+          overrides: [sftpProvider(connectedTab).overrideWith(_Connected.new)],
           child: shadMaterialApp(
             home: const Scaffold(body: TransferRowActions(item: _failed)),
           ),

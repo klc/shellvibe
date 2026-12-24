@@ -14,10 +14,19 @@ class TerminalSSHBridge {
   final SSHSession session;
 
   /// Invoked when both remote streams have ended and the session is being
-  /// torn down — the remote shell exited or the connection dropped. Lets the
-  /// owner (tab notifier) flip its connection state before the bridge
-  /// detaches the terminal handlers.
+  /// torn down — the remote shell exited or the connection dropped, which
+  /// [connectionLost] tells apart. Lets the owner (tab notifier) flip its
+  /// connection state before the bridge detaches the terminal handlers.
   final void Function()? onClosed;
+
+  /// Whether the SSH connection under [session] has ended.
+  final bool Function()? isConnectionClosed;
+
+  /// Set before [onClosed]: the streams ended with the connection rather than
+  /// with the shell. dartssh2 closes them the same way for both, but a shell
+  /// that exited has said so first, or leaves the connection up.
+  bool get connectionLost => _connectionLost;
+  bool _connectionLost = false;
 
   StreamSubscription<String>? _stdoutSubscription;
   StreamSubscription<String>? _stderrSubscription;
@@ -63,6 +72,7 @@ class TerminalSSHBridge {
     required this.terminal,
     required this.session,
     this.onClosed,
+    this.isConnectionClosed,
     this.writerOverride,
   }) {
     _bind();
@@ -95,42 +105,43 @@ class TerminalSSHBridge {
         .cast<List<int>>()
         .transform(const Utf8Decoder(allowMalformed: true))
         .listen(
-      (String data) {
-        if (_isDisposed) return;
-        _writer.write(data);
-      },
-      onError: (Object error) {
-        if (_isDisposed) return;
-        _writer.write('\r\n[SSH stdout error: $error]\r\n');
-      },
-      onDone: () {
-        _stdoutDone = true;
-        _checkStreamsDone();
-      },
-    );
+          (String data) {
+            if (_isDisposed) return;
+            _writer.write(data);
+          },
+          onError: (Object error) {
+            if (_isDisposed) return;
+            _writer.write('\r\n[SSH stdout error: $error]\r\n');
+          },
+          onDone: () {
+            _stdoutDone = true;
+            _checkStreamsDone();
+          },
+        );
 
     _stderrSubscription = session.stderr
         .cast<List<int>>()
         .transform(const Utf8Decoder(allowMalformed: true))
         .listen(
-      (String data) {
-        if (_isDisposed) return;
-        _writer.write(data);
-      },
-      onError: (Object error) {
-        if (_isDisposed) return;
-        _writer.write('\r\n[SSH stderr error: $error]\r\n');
-      },
-      onDone: () {
-        _stderrDone = true;
-        _checkStreamsDone();
-      },
-    );
+          (String data) {
+            if (_isDisposed) return;
+            _writer.write(data);
+          },
+          onError: (Object error) {
+            if (_isDisposed) return;
+            _writer.write('\r\n[SSH stderr error: $error]\r\n');
+          },
+          onDone: () {
+            _stderrDone = true;
+            _checkStreamsDone();
+          },
+        );
 
     // 3. Wire window resize event from xterm Terminal -> SSH session terminal resize
-    terminal.onResize = (int width, int height, int pixelWidth, int pixelHeight) {
-      resizeTerminal(width, height, pixelWidth, pixelHeight);
-    };
+    terminal.onResize =
+        (int width, int height, int pixelWidth, int pixelHeight) {
+          resizeTerminal(width, height, pixelWidth, pixelHeight);
+        };
   }
 
   /// How many chunks the paced writer may hold before stdout is paused, as
@@ -167,14 +178,27 @@ class TerminalSSHBridge {
   void _checkStreamsDone() {
     if (_isDisposed) return;
     if (_stdoutDone && _stderrDone) {
-      _writer.write('\r\n\x1b[1;33m[Session closed / Process exited]\x1b[0m\r\n');
+      _connectionLost =
+          (isConnectionClosed?.call() ?? false) &&
+          session.exitCode == null &&
+          session.exitSignal == null;
+      _writer.write(
+        _connectionLost
+            ? '\r\n\x1b[1;31m[Connection lost]\x1b[0m\r\n'
+            : '\r\n\x1b[1;33m[Session closed / Process exited]\x1b[0m\r\n',
+      );
       onClosed?.call();
       dispose();
     }
   }
 
   /// Resizes the remote SSH session terminal dimensions to [width] columns and [height] rows.
-  void resizeTerminal(int width, int height, [int pixelWidth = 0, int pixelHeight = 0]) {
+  void resizeTerminal(
+    int width,
+    int height, [
+    int pixelWidth = 0,
+    int pixelHeight = 0,
+  ]) {
     if (_isDisposed) return;
     try {
       session.resizeTerminal(width, height, pixelWidth, pixelHeight);

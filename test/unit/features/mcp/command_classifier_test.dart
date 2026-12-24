@@ -68,15 +68,15 @@ void main() {
       );
     });
 
-    test('git status / git log are readonlySafe, git push --force / '
-        'git reset --hard are vcs', () {
+    test('git status / git log run what the repository config names, so they '
+        'are unclassified; git push --force / git reset --hard are vcs', () {
       expect(
         classifier.classify('git status').category,
-        RiskCategory.readonlySafe,
+        RiskCategory.unclassified,
       );
       expect(
         classifier.classify('git log').category,
-        RiskCategory.readonlySafe,
+        RiskCategory.unclassified,
       );
       expect(
         classifier.classify('git push --force').category,
@@ -377,12 +377,8 @@ void main() {
 
   test('plain read-only commands stay readonlySafe', () {
     for (final command in <String>[
-      'git log',
-      'git status',
-      'git diff HEAD~1',
       'docker ps',
       'docker logs web',
-      'docker compose ps',
       'systemctl status nginx',
       'kubectl get pods',
       'kubectl describe pod web',
@@ -391,9 +387,9 @@ void main() {
       "grep -v '^#' /etc/nginx/nginx.conf",
       'grep -v ^# /etc/fstab',
       'echo a#b',
-      "git log --format='%h #%s'",
+      "docker ps --format '{{.Names}} #{{.ID}}'",
       'cat /var/log/*.log',
-      'ls -la ~/.ssh',
+      'ls -la /root/.ssh',
     ]) {
       expect(
         classifier.classify(command).category,
@@ -528,14 +524,13 @@ void main() {
     }
   });
 
-  test('listing or naming a credential path, ps -ef, docker inspect and '
-      'echo of a variable are left alone', () {
+  test('listing or naming a credential path, ps -ef and docker inspect are '
+      'left alone', () {
     for (final command in <String>[
-      'ls -la ~/.ssh',
+      'ls -la /root/.ssh',
       'ps -ef',
       'ps aux',
       'docker inspect web',
-      r'echo $HOME',
       'kubectl get pods',
     ]) {
       expect(

@@ -162,7 +162,7 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
       _searchMatches = const [];
       _searchIndex = -1;
     });
-    _terminalFocus.requestFocus();
+    _takeFocus();
   }
 
   void _runSearch(String query) {
@@ -270,7 +270,31 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
     }
     ref
         .read(terminalTabsProvider.notifier)
-        .tapPane(widget.session.id, broadcastModifier: broadcastModifier);
+        .tapPane(
+          widget.session.id,
+          broadcastModifier: broadcastModifier,
+          previousPaneId: _activeBeforePress,
+        );
+  }
+
+  /// Gives this pane the focus and makes it the active one, together: what is
+  /// typed goes to the focus, while snippets and menus go to the active pane.
+  void _takeFocus() {
+    _terminalFocus.requestFocus();
+    final id = widget.session.id;
+    if (ref.read(terminalTabsProvider).activeTabId != id) {
+      ref.read(terminalTabsProvider.notifier).setActiveTab(id);
+    }
+  }
+
+  /// The pane that was active when the pointer went down on this one.
+  String? _activeBeforePress;
+
+  /// xterm takes focus only on tap-down, and a drag that starts before the
+  /// press timeout, or a right-click, never becomes a tap.
+  void _handlePointerDown() {
+    _activeBeforePress = ref.read(terminalTabsProvider).activeTabId;
+    _takeFocus();
   }
 
   // ── right-click menu ────────────────────────────────────────────────────
@@ -317,7 +341,7 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
       return;
     }
     if (!mounted) return;
-    widget.session.terminal.paste(text);
+    ref.read(terminalTabsProvider.notifier).pasteIntoPane(widget.session, text);
     _terminalController.clearSelection();
   }
 
@@ -589,12 +613,8 @@ class _TerminalScreenState extends ConsumerState<TerminalScreen> {
                     color: theme.background,
                     child: StreamBuilder<void>(
                       stream: session.moshPredictionChanges,
-                      // xterm takes focus only on tap-down, and a drag that
-                      // starts before the press timeout never becomes a tap:
-                      // the selection lands here while focus, and with it
-                      // Cmd/Ctrl+C and OSC 52, stays on another pane.
                       builder: (context, _) => Listener(
-                        onPointerDown: (_) => _terminalFocus.requestFocus(),
+                        onPointerDown: (_) => _handlePointerDown(),
                         child: TerminalView(
                           session.terminal,
                           key: _terminalViewKey,

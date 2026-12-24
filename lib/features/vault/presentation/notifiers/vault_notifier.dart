@@ -1,9 +1,15 @@
 import 'dart:async';
 
+import 'package:drift/drift.dart';
 import 'package:flutter/foundation.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
+import '../../../../core/crypto/encryption_engine.dart';
+import '../../../../core/sync/sync_journal.dart';
+import '../../../../core/sync/sync_row_codec.dart';
+import '../../../../shared/database/app_database.dart';
 import '../../../../shared/providers/database_providers.dart';
+import '../../../cloud_backup/data/cloud_backup_store.dart';
 import '../../../settings/presentation/notifiers/settings_notifier.dart';
 import '../../../../shared/storage/secure_storage_service.dart';
 import 'identities_notifier.dart';
@@ -173,13 +179,14 @@ class VaultNotifier extends _$VaultNotifier {
       if (!_isCurrentLifecycle(generation)) keyService.lock();
       rethrow;
     }
+    if (_isCurrentLifecycle(generation)) await _clearBruteForceState();
     if (!_isCurrentLifecycle(generation)) {
       keyService.lock();
-      return;
-    }
-    await _clearBruteForceState();
-    if (!_isCurrentLifecycle(generation)) {
-      keyService.lock();
+      // The lock found no password yet and leaves the vault `unconfigured`.
+      // There is one now, so say locked, or the app stays open over a vault
+      // that needs unlocking and offers to set a password it already has.
+      await _lockTransition;
+      state = const AsyncData(VaultState(status: VaultStatus.locked));
       return;
     }
     state = const AsyncData(VaultState(status: VaultStatus.unlocked));
@@ -193,6 +200,11 @@ class VaultNotifier extends _$VaultNotifier {
   /// The way out of a forgotten master password or a lost key. There is no
   /// undo. Not recorded for sync: other devices keep their own copies, under
   /// their own keys.
+  ///
+  /// Cloud backup and sync keep their keys sealed under the vault key, so on
+  /// this device they are forgotten too and ask to be set up again. Their
+  /// notifiers depend on this one and cannot be invalidated from here: the
+  /// caller does that.
   Future<void> resetVault() async {
     if (_isLocking) throw StateError('Vault is locking');
     // An unlock still deriving must not publish `unlocked` over the reset.
@@ -202,8 +214,62 @@ class VaultNotifier extends _$VaultNotifier {
     // again.
     await ref.read(vaultKeyServiceProvider).reset();
     await ref.read(appDatabaseProvider).discardVaultSecrets();
+    await _forgetSealedSyncKeys();
     await _clearBruteForceState();
     state = const AsyncData(VaultState(status: VaultStatus.unconfigured));
+  }
+
+  /// Drops what cloud backup and sync sealed under the key a reset forgot.
+  ///
+  /// Left in place it reads as "configured" while nothing opens it, and
+  /// backups stop without a word.
+  Future<void> _forgetSealedSyncKeys() async {
+    final store = CloudBackupStore(
+      storage: ref.read(secureStorageServiceProvider),
+      vaultKey: ref.read(vaultKeyServiceProvider).getDek,
+    );
+    try {
+      // Values an old build left unsealed still read, and are kept.
+      await store.readAccountKey();
+      await store.readPassphrase();
+      await store.readRecoveryCode();
+      await store.readSyncKey();
+    } on CryptoException {
+      await store.clear();
+    }
+
+    final db = ref.read(appDatabaseProvider);
+    final journal = db.syncJournal ?? SyncJournal(db: db);
+    final secretTypes = SyncRowCodec.secretColumns.keys;
+    await db.transaction(() async {
+      // Queued changes and trashed rows carry the same dead ciphertext. One
+      // of them in the outbox fails every push from here on.
+      await (db.delete(db.pendingOperations)..where(
+            (t) =>
+                t.entityType.isIn(secretTypes) & t.operation.equals('upsert'),
+          ))
+          .go();
+      await (db.update(db.syncTombstones)
+            ..where((t) => t.entityType.isIn(secretTypes)))
+          .write(const SyncTombstonesCompanion(body: Value(null)));
+      // Joining again takes the secrets back from the account. At clock zero
+      // these rows lose to any copy it has, and because they still have a
+      // version the join does not send them: emptied here, they would empty
+      // every other device. A deleted row keeps its clock, or an older copy
+      // would bring it back.
+      final deleted = db.selectOnly(db.syncTombstones)
+        ..addColumns([db.syncTombstones.entityId])
+        // Not the rows the journal keeps there for want of a parent: those
+        // are not deleted, and their secrets are as dead as the rest.
+        ..where(db.syncTombstones.entityType.isIn(secretTypes));
+      await (db.update(db.syncEntityVersions)..where(
+            (t) =>
+                t.entityType.isIn(secretTypes) &
+                t.entityId.isNotInQuery(deleted),
+          ))
+          .write(const SyncEntityVersionsCompanion(logicalClock: Value(0)));
+      await journal.writeJoinState(SyncJoinState.none);
+    });
   }
 
   /// Removes master-password protection after verifying [currentPassword].

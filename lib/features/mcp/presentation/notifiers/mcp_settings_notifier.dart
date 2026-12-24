@@ -224,6 +224,17 @@ abstract final class McpSettingsBounds {
 class McpSettingsNotifier extends _$McpSettingsNotifier {
   String _workspaceId = '';
 
+  /// The last setting change. Each one waits for the one before it and then
+  /// reads the state that one left, so two quick changes cannot drop the
+  /// first.
+  Future<void> _lastChange = Future<void>.value();
+
+  Future<void> _inTurn(Future<void> Function() change) {
+    final done = _lastChange.then((_) => change());
+    _lastChange = done.catchError((Object _) {});
+    return done;
+  }
+
   @override
   Future<McpSettingsState> build() async {
     final workspaceId = ref.watch(activeWorkspaceIdProvider);
@@ -285,22 +296,25 @@ class McpSettingsNotifier extends _$McpSettingsNotifier {
   }
 
   /// Turns [group] on or off for every agent, from its next request on.
-  Future<void> setToolGroupEnabled(McpToolGroup group, bool enabled) async {
-    final current = state.value;
-    if (current == null) return;
-    final disabled = {...current.disabledToolGroups};
-    enabled ? disabled.remove(group) : disabled.add(group);
-    await ref
-        .read(secureStorageServiceProvider)
-        .write(
-          key: _disabledToolGroupsKey,
-          value: jsonEncode([for (final g in disabled) g.name]),
-        );
-    ref.read(mcpToolSwitchesProvider).disabled = disabled;
-    if (ref.mounted) {
-      state = AsyncValue.data(current.copyWith(disabledToolGroups: disabled));
-    }
-  }
+  Future<void> setToolGroupEnabled(McpToolGroup group, bool enabled) =>
+      _inTurn(() async {
+        final current = state.value;
+        if (current == null) return;
+        final disabled = {...current.disabledToolGroups};
+        enabled ? disabled.remove(group) : disabled.add(group);
+        await ref
+            .read(secureStorageServiceProvider)
+            .write(
+              key: _disabledToolGroupsKey,
+              value: jsonEncode([for (final g in disabled) g.name]),
+            );
+        ref.read(mcpToolSwitchesProvider).disabled = disabled;
+        if (ref.mounted) {
+          state = AsyncValue.data(
+            (state.value ?? current).copyWith(disabledToolGroups: disabled),
+          );
+        }
+      });
 
   /// Brings the running server in line with the persisted master switch.
   ///
@@ -332,8 +346,9 @@ class McpSettingsNotifier extends _$McpSettingsNotifier {
     }
 
     if (!ref.mounted) return;
+    // Read again: a setting may have changed while the server started.
     state = AsyncValue.data(
-      current.copyWith(
+      (state.value ?? current).copyWith(
         serverRunning: controller.isRunning,
         serverPort: controller.port,
         clearServerPort: !controller.isRunning,
@@ -368,7 +383,7 @@ class McpSettingsNotifier extends _$McpSettingsNotifier {
       // it on; the setting is persisted only when the server obeyed it.
       if (ref.mounted) {
         state = AsyncValue.data(
-          current.copyWith(
+          (state.value ?? current).copyWith(
             masterEnabled: controller.isRunning,
             serverRunning: controller.isRunning,
             serverPort: controller.port,
@@ -377,7 +392,9 @@ class McpSettingsNotifier extends _$McpSettingsNotifier {
         );
       }
     }
-    await _persist(current, masterEnabled: enabled);
+    await _inTurn(
+      () => _persist(state.value ?? current, masterEnabled: enabled),
+    );
   }
 
   /// Starts the server, then runs the retention sweeps: the audit log and
@@ -485,6 +502,17 @@ class McpSettingsNotifier extends _$McpSettingsNotifier {
   /// ([McpGrantRepository.revokeEverything], [McpApprovalRepository.revokeAll])
   /// for the same reason.
   Future<void> panic() async {
+    // The server first: it gives up every call in progress and refuses every
+    // prompt on screen. Until it is down, an agent could go on opening
+    // sessions behind the revokes below. They run even if stopping fails.
+    try {
+      await ref.read(mcpServerControllerProvider).stop();
+    } finally {
+      await _revokeAllAccess();
+    }
+  }
+
+  Future<void> _revokeAllAccess() async {
     await ref.read(mcpSessionPoolProvider).closeAll();
     await ref.read(mcpGrantRepositoryProvider).revokeEverything();
     await ref.read(mcpApprovalRepositoryProvider).revokeAll();
@@ -519,25 +547,26 @@ class McpSettingsNotifier extends _$McpSettingsNotifier {
       }
     }
 
-    await ref.read(mcpServerControllerProvider).stop();
-
     final current = state.value;
     if (current != null) {
-      await _persist(current, masterEnabled: false);
+      await _inTurn(
+        () => _persist(state.value ?? current, masterEnabled: false),
+      );
     }
     ref.invalidateSelf();
   }
 
   Future<void> _updateAndPersist(
     McpSettingsState Function(McpSettingsState) apply,
-  ) async {
+  ) => _inTurn(() async {
     final current = state.value;
     if (current == null) return;
     final updated = apply(current);
     await _persist(updated);
     _applyLimits(_fromState(updated));
-    state = AsyncValue.data(updated);
-  }
+    // The master switch does not wait its turn, so it may have moved.
+    state = AsyncValue.data(apply(state.value ?? current));
+  });
 
   Future<void> _persist(McpSettingsState base, {bool? masterEnabled}) {
     final store = _McpSettingsStore(ref.read(secureStorageServiceProvider));

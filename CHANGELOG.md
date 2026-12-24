@@ -7,6 +7,108 @@ and release versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- AI Access: `git status`, `git log`, `git diff`, `docker compose ps` and
+  `docker compose logs` can run a program named in the repository or compose
+  file, so they ask now and are refused on read only hosts. So do recursive
+  `grep`, following logs, and commands using `~` or `$VARIABLES`.
+- AI Access: the limit of 10 open sessions applies per agent window.
+- Runbooks: a step that ends the shell (`exit`, `exec`, `set -e`) fails the
+  steps after it instead of letting them run in a fresh shell. Put such a step
+  in parentheses, `( ... )`, to keep the shell.
+- Port forwarding: editing a running forward stops it.
+- Runbook, snippet, host and tag editors ask before discarding changes.
+- Exporting a backup file asks for its password twice, at least 12 characters.
+- Resetting the vault also forgets this device's Cloud Backup and Sync setup,
+  which was sealed under the forgotten key.
+- A vault without a master password no longer auto-locks.
+
+### Fixed
+
+- Terminal (xterm3 6.7.0): text over about 6 KB copied by a remote editor or
+  tmux reaches the clipboard instead of being dropped, unfinished keyboard
+  composition is sent when the terminal loses focus, and glyphs are no longer
+  cut at some font sizes.
+- Sync: opening the app offline no longer leaves sync off until it is
+  relaunched.
+- Sync: removing a device and adding it again no longer reverts edits or
+  brings deleted items back.
+- Sync: jump hosts, identities and other links are no longer cleared when they
+  arrive after the item that uses them, and devices no longer end up with
+  different data after deletes.
+- Sync: two devices set up at the same time no longer end up unable to read
+  each other, and a new device can join an account whose only other device
+  syncs just some categories.
+- Sync: a device that reset its vault no longer empties identities on the
+  others.
+- Sync: Trash no longer lists items that are back, and restores hosts whose
+  jump host is gone.
+- Sync and Device Link: a QR code works when a device's clock is wrong, and a
+  dropped request no longer cancels adding a device.
+- Windows: a failed read of the secure store no longer deletes every saved
+  secret, the vault key included.
+- File transfer always works on the server named in its title. Opened for a
+  tab that was still connecting, it showed and changed another server's files.
+- File transfer: renaming onto an existing remote file asks first, uploads
+  keep going to the folder they were started in, a server without SFTP is
+  reported instead of loading forever, and a slow listing no longer replaces a
+  newer one.
+- Port forwarding: a forward deleted or stopped while connecting no longer
+  leaves its port open, and two panes opening together no longer cancel each
+  other's auto-start forward.
+- Terminal: clicking a pane makes it the active one, so snippets go to the
+  pane you clicked; a startup snippet stays in its own pane while
+  broadcasting; and pasting while broadcasting respects each pane's paste mode.
+- Terminal: closing tabs no longer hangs on a dead jump host, a dropped
+  connection is no longer shown as a normal exit, and a folder name that is
+  not UTF-8 no longer cuts off output.
+- Runbooks: editing a multi-line command no longer joins its lines, and Stop
+  signals every host of a parallel run.
+- Deleting a snippet deletes its run history, also when it or a runbook is
+  deleted on another device.
+- ssh_config import: options after `Include`, `ProxyJump none`, jump hosts
+  sharing an address, wildcards in directory names, `#` inside a word,
+  `ssh://` jumps, and case in `Match host`.
+- AI Access: cancelling a call in the agent, or closing its window, closes its
+  approval prompt, and approving late no longer runs it.
+- AI Access: agent windows no longer replace each other's host access, or
+  count each other's leftover sessions, and keep the agent's name after the
+  vault is unlocked or the app restarts.
+- AI Access: `upload_file` and `download_file` no longer replace a file that
+  appeared while you were being asked.
+- AI Access: two settings changed in quick succession are both kept, and the
+  Claude Code setup follows `CLAUDE_CONFIG_DIR`.
+- Leaving the screen while a backup file is imported no longer skips its
+  settings, and a browser sign-in survives the vault locking.
+- Linux: the app starts without `xdg-user-dirs`, and its window shows at login
+  on desktops that have no tray.
+
+### Security
+
+- Terminal: a program can no longer read the screen back through checksum
+  reports (DECRQCRA).
+- AI Access: a command runs unasked only when every word of it is known to
+  just read. A shell expansion or redirect (`ls &>/dev/null touch x`) could
+  write files or run programs without approval, on read only hosts as well.
+- AI Access: credential files reached through a variable, a line continuation
+  or the session's directory ask for approval, and more file names count.
+- AI Access: an approved command no longer runs in another directory after the
+  remote shell was rebuilt on a slow host.
+- AI Access: locking the vault or the panic button also ends sessions that
+  were still opening, and a remembered approval no longer runs on a host later
+  limited to read only.
+- AI Access: agents no longer send their token to the port of a ShellVibe that
+  has quit or, on macOS and Linux, crashed.
+- AI Access: `download_file` keeps the permissions of the file it replaces,
+  and a private server file stays private.
+- Runbooks and snippets: `${SV:...}` values stay data inside quotes,
+  substitutions and here-documents; a host label with `$(...)` in it could run
+  a command.
+- Device Link closes connections that do not authenticate within 10 seconds.
+- Android: a copied secret is cleared from the clipboard once the app is back
+  in front, when Android would not let it be read before.
+
 ## [1.16.0] - 2026-12-17
 
 ### Added

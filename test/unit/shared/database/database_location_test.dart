@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 import 'package:shellvibe/shared/database/app_database.dart';
 
 void main() {
@@ -18,8 +19,10 @@ void main() {
 
   tearDown(() => root.deleteSync(recursive: true));
 
-  Future<File> resolve() =>
-      resolveDatabaseFile(supportDir: support, documentsDir: documents);
+  Future<File> resolve() => resolveDatabaseFile(
+    supportDir: support,
+    documentsDir: () async => documents,
+  );
 
   File inDocuments(String name) => File(p.join(documents.path, name));
 
@@ -67,6 +70,38 @@ void main() {
       File(p.join(support.path, 'shellvibe.sqlite')).existsSync(),
       isFalse,
     );
+  });
+
+  // Linux without the xdg-user-dirs package: path_provider has no answer.
+  group('with no documents directory', () {
+    Future<File> resolveWithout({Directory? fallback}) => resolveDatabaseFile(
+      supportDir: support,
+      documentsDir: () async =>
+          throw MissingPlatformDirectoryException('no xdg-user-dir'),
+      documentsFallback: fallback,
+    );
+
+    test('a database already in place opens', () async {
+      support.createSync();
+      File(p.join(support.path, 'shellvibe.sqlite')).writeAsStringSync('db');
+
+      expect((await resolveWithout()).readAsStringSync(), 'db');
+    });
+
+    test('a fresh install starts in application support', () async {
+      final file = await resolveWithout(fallback: documents);
+
+      expect(file.path, p.join(support.path, 'shellvibe.sqlite'));
+    });
+
+    test('an old database in the usual place still moves', () async {
+      inDocuments('shellvibe.sqlite').writeAsStringSync('db');
+
+      final file = await resolveWithout(fallback: documents);
+
+      expect(file.path, p.join(support.path, 'shellvibe.sqlite'));
+      expect(file.readAsStringSync(), 'db');
+    });
   });
 
   test('a fresh install starts in application support', () async {

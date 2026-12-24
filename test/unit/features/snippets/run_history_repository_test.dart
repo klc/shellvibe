@@ -9,6 +9,7 @@ import 'package:shellvibe/features/snippets/domain/models/runbook_model.dart';
 import 'package:shellvibe/features/snippets/domain/models/runbook_step_model.dart';
 import 'package:shellvibe/features/snippets/domain/services/runbook_executor.dart';
 import 'package:shellvibe/features/snippets/domain/services/runbook_run_service.dart';
+import 'package:shellvibe/core/sync/sync_journal.dart';
 import 'package:shellvibe/shared/database/app_database.dart';
 import 'package:shellvibe/shared/database/daos/run_history_dao.dart';
 
@@ -219,6 +220,36 @@ void main() {
     final other = await repo.save(run(book: runbook(id: 'other')));
     await db.runbooksDao.deleteRunbook('rb');
     expect(await repo.load(id), isNull);
+    expect(await repo.load(other), isNotNull);
+  });
+
+  test('deleting a snippet deletes its history, and only its', () async {
+    await db.snippetsDao.insertSnippet(
+      SnippetsCompanion.insert(
+        id: 'sn',
+        workspaceId: 'default',
+        title: 'Uptime',
+        code: 'uptime',
+      ),
+    );
+    final id = await repo.save(run(book: runbook(id: 'snippet:sn')));
+    final other = await repo.save(run(book: runbook(id: 'snippet:other')));
+    final ofRunbook = await repo.save(run());
+    await db.snippetsDao.deleteSnippet('sn');
+    expect(await repo.load(id), isNull);
+    expect(await repo.load(other), isNotNull);
+    expect(await repo.load(ofRunbook), isNotNull);
+  });
+
+  test('a delete from another device takes the history along', () async {
+    final journal = SyncJournal(db: db);
+    final ofSnippet = await repo.save(run(book: runbook(id: 'snippet:sn')));
+    final ofRunbook = await repo.save(run(book: runbook(id: 'rb-gone')));
+    final other = await repo.save(run(book: runbook(id: 'snippet:other')));
+    await journal.applyDelete('snippets', 'sn');
+    await journal.applyDelete('runbooks', 'rb-gone');
+    expect(await repo.load(ofSnippet), isNull);
+    expect(await repo.load(ofRunbook), isNull);
     expect(await repo.load(other), isNotNull);
   });
 

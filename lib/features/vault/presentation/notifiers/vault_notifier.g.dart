@@ -36,7 +36,7 @@ final class VaultNotifierProvider
   VaultNotifier create() => VaultNotifier();
 }
 
-String _$vaultNotifierHash() => r'1f65dec1cd32b836590dec5352bb277d2cb828d0';
+String _$vaultNotifierHash() => r'fabcfc6a0d42573efdc480c87c471d6cdb4ac500';
 
 /// Manages the vault lifecycle: setup, lock, unlock, brute-force protection.
 

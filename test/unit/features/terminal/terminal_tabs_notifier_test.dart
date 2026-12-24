@@ -532,6 +532,108 @@ void main() {
       expect(state.activeTabId, ids[1]);
     });
 
+    test('a tab stuck on a dead link does not hold up the others', () async {
+      final notifier = container.read(terminalTabsProvider.notifier);
+      final closed = <String>[];
+      final stuck = Completer<void>();
+      TerminalTabSession tab(String id, {String? parent}) => TerminalTabSession(
+        id: id,
+        title: id,
+        sessionType: TerminalSessionType.ssh,
+        terminal: Terminal(),
+        splitParentId: parent,
+        isConnected: true,
+      );
+      notifier.registerDeviceLinkSession(tab('keep'));
+      notifier.registerDeviceLinkSession(
+        tab('dead'),
+        onClose: () => stuck.future,
+      );
+      for (final (id, parent) in [('pane', 'dead'), ('other', null)]) {
+        notifier.registerDeviceLinkSession(
+          tab(id, parent: parent),
+          onClose: () => closed.add(id),
+        );
+      }
+
+      final closing = notifier.closeOtherTabs('keep');
+      await pumpEventQueue();
+      expect(closed, unorderedEquals(['pane', 'other']));
+      expect(
+        [for (final tab in container.read(terminalTabsProvider).tabs) tab.id],
+        ['keep'],
+      );
+
+      stuck.complete();
+      await closing;
+    });
+
+    // A pane can be picked for broadcasting while it is still connecting.
+    test('a startup snippet stays in its own pane while broadcasting', () {
+      final notifier = container.read(terminalTabsProvider.notifier);
+      final sent = {'a': <String>[], 'b': <String>[]};
+      final panes = {
+        for (final id in sent.keys)
+          id: TerminalTabSession(
+            id: id,
+            title: id,
+            sessionType: TerminalSessionType.ssh,
+            terminal: Terminal()..onOutput = sent[id]!.add,
+            splitParentId: id == 'a' ? null : 'a',
+            isConnected: true,
+          ),
+      };
+      panes.values.forEach(notifier.registerDeviceLinkSession);
+      notifier.togglePaneSelection('a');
+      notifier.togglePaneSelection('b');
+
+      notifier.runInPaneAlone(panes['b']!, 'ls');
+      expect(sent, {
+        'a': <String>[],
+        'b': ['ls', '\r'],
+      });
+    });
+
+    test('a broadcast paste follows each pane\'s own paste mode', () {
+      final notifier = container.read(terminalTabsProvider.notifier);
+      final sent = {'a': <String>[], 'b': <String>[], 'c': <String>[]};
+      final panes = {
+        for (final id in sent.keys)
+          id: TerminalTabSession(
+            id: id,
+            title: id,
+            sessionType: TerminalSessionType.ssh,
+            terminal: Terminal()..onOutput = sent[id]!.add,
+            splitParentId: id == 'a' ? null : 'a',
+            isConnected: true,
+          ),
+      };
+      panes.values.forEach(notifier.registerDeviceLinkSession);
+      panes['a']!.terminal.setBracketedPasteMode(true);
+      notifier.togglePaneSelection('a');
+      notifier.togglePaneSelection('b');
+      const bracketed = '\x1b[200~ls\x1b[201~';
+
+      notifier.pasteIntoPane(panes['a']!, 'ls');
+      expect(sent, {
+        'a': [bracketed],
+        'b': ['ls'],
+        'c': <String>[],
+      });
+
+      notifier.pasteIntoPane(panes['b']!, 'ls');
+      expect(sent, {
+        'a': [bracketed, bracketed],
+        'b': ['ls', 'ls'],
+        'c': <String>[],
+      });
+
+      // Outside the selection: a paste into that pane alone.
+      notifier.pasteIntoPane(panes['c']!, 'ls');
+      expect(sent['c'], ['ls']);
+      expect(sent['a'], hasLength(2));
+    });
+
     test('moveTab reorders root tabs and leaves every split pane alone', () {
       final notifier = container.read(terminalTabsProvider.notifier);
 
@@ -1299,10 +1401,12 @@ void main() {
       final tab = container.read(terminalTabsProvider).tabs.last;
 
       // What htop turns on: alternate screen, drag-reporting mouse in SGR
-      // encoding, bracketed paste, application cursor keys. A link that drops
-      // mid-session means none of it is ever turned back off.
+      // encoding, bracketed paste, application cursor keys. Vim adds focus
+      // reporting, and others reverse video. A link that drops mid-session
+      // means none of it is ever turned back off.
       tab.terminal.write(
-        '\x1b[?1049h\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[?1h',
+        '\x1b[?1049h\x1b[?1002h\x1b[?1006h\x1b[?2004h\x1b[?1h'
+        '\x1b[?1004h\x1b[?5h',
       );
       expect(tab.terminal.isUsingAltBuffer, isTrue);
       expect(tab.terminal.mouseMode, isNot(MouseMode.none));
@@ -1318,6 +1422,8 @@ void main() {
       expect(afterTab.terminal.mouseReportMode, MouseReportMode.normal);
       expect(afterTab.terminal.bracketedPasteMode, isFalse);
       expect(afterTab.terminal.cursorKeysMode, isFalse);
+      expect(afterTab.terminal.reportFocusMode, isFalse);
+      expect(afterTab.terminal.reverseDisplayMode, isFalse);
     });
 
     test(

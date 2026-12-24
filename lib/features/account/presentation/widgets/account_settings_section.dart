@@ -12,9 +12,9 @@ import '../../../../core/api/api_exception.dart';
 import '../../../billing/domain/entitlement.dart';
 import '../../../device_link/presentation/platform_icon.dart';
 import '../../../billing/presentation/notifiers/entitlement_notifier.dart';
-import '../../data/account_api.dart';
 import '../../domain/account_session.dart';
 import '../notifiers/account_notifier.dart';
+import '../notifiers/browser_sign_in_notifier.dart';
 
 /// The web panel's danger zone, which deletes an account the same way the app
 /// does.
@@ -40,11 +40,6 @@ final class AccountSettingsSection extends ConsumerStatefulWidget {
 class _AccountSettingsSectionState
     extends ConsumerState<AccountSettingsSection> {
   bool _busy = false;
-
-  /// The browser sign-in being waited on. Cleared to cancel it.
-  BrowserSignIn? _pending;
-
-  String? _formError;
 
   @override
   Widget build(BuildContext context) {
@@ -76,6 +71,8 @@ class _AccountSettingsSectionState
     ShellVibeTokens tokens,
     AccountStatus status,
   ) {
+    final signIn = ref.watch(browserSignInProvider);
+
     return ShadCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -97,7 +94,7 @@ class _AccountSettingsSectionState
               style: TextStyle(fontSize: 13, color: tokens.textMuted),
             ),
           const SizedBox(height: 12),
-          if (_pending case final pending?) ...[
+          if (signIn.pending case final pending?) ...[
             Text(
               'Finish signing in in your browser. The page there should show '
               'this code:',
@@ -128,21 +125,21 @@ class _AccountSettingsSectionState
                 ShellVibeButton.quiet(
                   buttonKey: const Key('account_sign_in_cancel_button'),
                   label: 'Cancel',
-                  onPressed: () => setState(() => _pending = null),
+                  onPressed: ref.read(browserSignInProvider.notifier).cancel,
                 ),
               ],
             ),
           ] else ...[
-            if (_formError != null) ...[
-              _ErrorText(_formError!),
+            if (signIn.error case final error?) ...[
+              _ErrorText(error),
               const SizedBox(height: 8),
             ],
             ShellVibeButton(
               buttonKey: const Key('account_sign_in_button'),
               label: 'Sign In',
               icon: LucideIcons.logIn,
-              busy: _busy,
-              onPressed: _busy ? null : _signIn,
+              busy: signIn.starting,
+              onPressed: signIn.starting ? null : _signIn,
             ),
             const SizedBox(height: 8),
             Text(
@@ -244,72 +241,10 @@ class _AccountSettingsSectionState
 
   // --- Actions ------------------------------------------------------------
 
-  /// Opens a browser sign-in and polls until it is approved, denied, expired
-  /// or cancelled (by clearing [_pending], or by leaving this screen).
   Future<void> _signIn() async {
-    final notifier = ref.read(accountProvider.notifier);
-    setState(() {
-      _busy = true;
-      _formError = null;
-    });
-
-    BrowserSignIn? request;
-    try {
-      request = await notifier.startBrowserSignIn();
-      if (!mounted) return;
-      setState(() {
-        _pending = request;
-        _busy = false;
-      });
+    final request = await ref.read(browserSignInProvider.notifier).start();
+    if (request != null && mounted) {
       unawaited(_openSignInPage(request.verificationUrl));
-
-      // The server ends the request after ten minutes, but only a server it
-      // can reach can say so.
-      final deadline = DateTime.now().add(const Duration(minutes: 10));
-      while (true) {
-        await Future<void>.delayed(request.interval);
-        if (!mounted || !identical(_pending, request)) return;
-        if (DateTime.now().isAfter(deadline)) {
-          setState(
-            () => _formError = 'The sign-in link expired. Sign in again.',
-          );
-          return;
-        }
-        try {
-          if (await notifier.pollBrowserSignIn(request)) break;
-        } on ApiTransportException {
-          // The person is in the browser; a dropped poll is worth another try.
-        } on ApiException catch (e) {
-          if (!e.isThrottled) rethrow;
-          await Future<void>.delayed(
-            Duration(seconds: e.retryAfterSeconds ?? 10),
-          );
-        }
-      }
-    } on ApiException catch (e) {
-      if (mounted && (request == null || identical(_pending, request))) {
-        setState(() => _formError = _messageFor(e));
-      }
-    } on ApiTransportException catch (e) {
-      if (mounted) {
-        setState(
-          () => _formError = e.timedOut
-              ? 'The server did not answer in time.'
-              : 'The server could not be reached.',
-        );
-      }
-    } on Object catch (e) {
-      debugPrint('Sign-in failed: $e');
-      if (mounted) {
-        setState(() => _formError = 'Something went wrong. Please try again.');
-      }
-    } finally {
-      if (mounted && (request == null || identical(_pending, request))) {
-        setState(() {
-          _busy = false;
-          _pending = null;
-        });
-      }
     }
   }
 
@@ -329,31 +264,6 @@ class _AccountSettingsSectionState
         description: Text('No browser could be opened. Visit $url to sign in.'),
       ),
     );
-  }
-
-  /// Turns a failure into one sentence the user can act on.
-  ///
-  /// Branches on `code` only. The server's `message` is a debug summary and the
-  /// contract explicitly does not keep it stable.
-  String _messageFor(ApiException e) {
-    if (e.code == ApiErrorCode.signInDenied) {
-      return 'The sign-in was denied in the browser.';
-    }
-
-    if (e.code == ApiErrorCode.signInExpired) {
-      return 'The sign-in link expired. Sign in again.';
-    }
-
-    if (e.isThrottled) {
-      final seconds = e.retryAfterSeconds;
-
-      return seconds == null
-          ? 'Too many attempts. Wait a moment and try again.'
-          : 'Too many attempts. Try again in $seconds seconds.';
-    }
-
-    return 'Sign-in failed (${e.code}).'
-        '${e.requestId == null ? '' : ' Reference: ${e.requestId}.'}';
   }
 
   Future<void> _signOut({required bool everywhere}) async {

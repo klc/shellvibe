@@ -228,11 +228,7 @@ class TerminalTabsNotifier extends _$TerminalTabsNotifier {
       final all = await ref.read(runbooksRepositoryProvider).getAllRunbooks();
       return all.where((r) => r.id == id).firstOrNull;
     },
-    send: (tab, code) {
-      // Pasted, then Enter typed: inside a bracketed paste a newline is text.
-      tab.terminal.paste(code);
-      tab.terminal.textInput('\r');
-    },
+    send: runInPaneAlone,
     notify: (message) =>
         ref.read(terminalNoticeProvider.notifier).post(message),
   );
@@ -539,9 +535,9 @@ class TerminalTabsNotifier extends _$TerminalTabsNotifier {
     );
     _syncBroadcast();
 
-    for (final tab in closingTabs) {
-      await _teardown(tab);
-    }
+    // Together, not in turn: one that hangs on a dead link must not hold up
+    // the others.
+    await Future.wait(closingTabs.map(_teardown));
   }
 
   /// Ends a tab's session once it has left `state`: the owner's close
@@ -604,9 +600,7 @@ class TerminalTabsNotifier extends _$TerminalTabsNotifier {
     if (active != null && closing.contains(rootOfPane(state.tabs, active).id)) {
       setActiveTab(tabId);
     }
-    for (final id in closing) {
-      await closeTab(id);
-    }
+    await Future.wait(closing.map(closeTab));
   }
 
   /// Closes a single pane, keeping the rest of its tab alive.
@@ -899,10 +893,18 @@ class TerminalTabsNotifier extends _$TerminalTabsNotifier {
   /// a pane outside the selection clears its tab's selection and focuses it.
   ///
   /// The first modifier click in a tab also selects the pane the user was in:
-  /// ⌘-clicking pane 2 from pane 1 means "1 and 2", not "2 alone".
-  void tapPane(String tabId, {required bool broadcastModifier}) {
+  /// ⌘-clicking pane 2 from pane 1 means "1 and 2", not "2 alone". The press
+  /// that started the tap has already made the pane active, so the caller
+  /// names the one before it in [previousPaneId].
+  void tapPane(
+    String tabId, {
+    required bool broadcastModifier,
+    String? previousPaneId,
+  }) {
     if (broadcastModifier) {
-      final active = state.activeTab;
+      final active = previousPaneId == null
+          ? state.activeTab
+          : tabById(previousPaneId);
       final pane = state.tabs.where((t) => t.id == tabId).firstOrNull;
       if (active != null &&
           pane != null &&
@@ -919,6 +921,34 @@ class TerminalTabsNotifier extends _$TerminalTabsNotifier {
     }
     setActiveTab(tabId);
   }
+
+  /// Pastes [text] into [pane], and into every pane broadcasting with it.
+  ///
+  /// Each pane pastes for itself: forwarding what [pane] sent would carry its
+  /// own bracketed-paste state into shells that are in the other one.
+  void pasteIntoPane(TerminalTabSession pane, String text) {
+    final selected = state.selectionInTabOf(pane.id);
+    if (!selected.contains(pane.id)) {
+      pane.terminal.paste(text);
+      return;
+    }
+    _broadcastRouter.sendTextToPanes(
+      selectedIds: selected,
+      tabs: state.tabs,
+      text: text,
+    );
+  }
+
+  /// Runs [code] in [pane] and in no other, even while [pane] broadcasts: its
+  /// startup snippet was picked for its own host.
+  @visibleForTesting
+  void runInPaneAlone(TerminalTabSession pane, String code) =>
+      _broadcastRouter.sendTextToPanes(
+        selectedIds: {pane.id},
+        tabs: [pane],
+        text: code,
+        submit: true,
+      );
 
   /// Sends [code] to every selected pane of the active tab (origin included)
   /// — the snippet path while broadcasting. With [submit] the command is also run (Enter).

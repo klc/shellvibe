@@ -294,6 +294,7 @@ class RequestHostAccessTool with McpArgReaders implements McpToolHandler {
           workspaceId: ctx.workspaceId,
           reason: reason,
           candidates: candidates,
+          cancellation: ctx.cancellation,
         ),
       );
 
@@ -316,6 +317,13 @@ class RequestHostAccessTool with McpArgReaders implements McpToolHandler {
             grant.mode == maxMode ? 'max_mode' : 'user_lowered',
           );
         }
+        // The new answer replaces the one this connection held, which would
+        // otherwise go on answering for it.
+        grantRepository.endSessionGrant(
+          clientId: ctx.clientId,
+          hostId: grant.hostId,
+          connectionScopeId: ctx.connectionScopeId,
+        );
         await grantRepository.grant(
           clientId: ctx.clientId,
           hostId: grant.hostId,

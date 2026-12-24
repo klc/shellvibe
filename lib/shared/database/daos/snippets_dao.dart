@@ -35,9 +35,15 @@ class SnippetsDao extends DatabaseAccessor<AppDatabase>
     write: () => update(snippets).replace(snippet),
   );
 
-  Future<int> deleteSnippet(String id) => db.recordDelete(
-    entityType: 'snippets',
-    entityId: id,
-    write: () => (delete(snippets)..where((tbl) => tbl.id.equals(id))).go(),
-  );
+  /// Deletes the snippet and its local run history, whose stored output would
+  /// otherwise outlive it, as [RunbooksDao.deleteRunbook] does.
+  Future<int> deleteSnippet(String id) async {
+    final deleted = await db.recordDelete(
+      entityType: 'snippets',
+      entityId: id,
+      write: () => (delete(snippets)..where((tbl) => tbl.id.equals(id))).go(),
+    );
+    await db.runHistoryDao.clear(snippetId: id);
+    return deleted;
+  }
 }

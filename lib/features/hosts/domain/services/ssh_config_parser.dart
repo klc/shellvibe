@@ -3,7 +3,8 @@ import '../models/ssh_config_models.dart';
 /// Tokenizer for the OpenSSH `ssh_config(5)` file format.
 ///
 /// Implements the syntax rules from the man page:
-/// * `#` starts a comment outside quotes (both full-line and trailing)
+/// * `#` starts a comment where an argument could start (full-line and
+///   trailing), not inside a word or quotes
 /// * the keyword is separated from its values by whitespace or a single `=`
 /// * double or single quotes group arguments containing spaces
 /// * `\` escapes only what OpenSSH's argument splitter escapes: `\\`, `\"`,
@@ -39,11 +40,18 @@ class SshConfigParser {
         (!inQuote && next == ' ');
   }
 
-  /// Cuts `#` comments (outside quotes) and returns the trimmed remainder.
+  /// Cuts a `#` comment and returns the trimmed remainder.
   String _stripComment(String raw) {
     String? quote;
+    var inWord = false;
     for (var i = 0; i < raw.length; i++) {
       final c = raw[i];
+      if (quote == null && (c == ' ' || c == '\t')) {
+        inWord = false;
+        continue;
+      }
+      if (c == '#' && !inWord) return raw.substring(0, i).trim();
+      inWord = true;
       if (_isEscape(raw, i, inQuote: quote != null)) {
         i++; // escaped char: skip both
         continue;
@@ -52,13 +60,7 @@ class SshConfigParser {
         quote = c;
         continue;
       }
-      if (c == quote) {
-        quote = null;
-        continue;
-      }
-      if (c == '#' && quote == null) {
-        return raw.substring(0, i).trim();
-      }
+      if (c == quote) quote = null;
     }
     return raw.trim();
   }

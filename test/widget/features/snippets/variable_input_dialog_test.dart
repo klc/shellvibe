@@ -201,4 +201,40 @@ void main() {
     await tester.pumpAndSettle();
     expect(result, isNull);
   });
+
+  testWidgets('a default with several lines keeps them when edited', (
+    tester,
+  ) async {
+    Map<String, String>? result;
+    await tester.pumpWidget(
+      ProviderScope(
+        child: ShadTheme(
+          data: ShadThemeData(
+            colorScheme: const ShadSlateColorScheme.light(),
+            brightness: Brightness.light,
+          ),
+          child: MaterialApp(
+            home: Builder(
+              builder: (context) => TextButton(
+                onPressed: () async => result = await VariableInputDialog.show(
+                  context,
+                  variables: const ['x'],
+                  declarations: const [
+                    VariableDeclaration(name: 'x', defaultValue: 'a\nb'),
+                  ],
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('variable_input_x')), 'a\nb!');
+    await tester.tap(find.byKey(const Key('variable_input_confirm_button')));
+    await tester.pumpAndSettle();
+    expect(result, {'x': 'a\nb!'});
+  });
 }

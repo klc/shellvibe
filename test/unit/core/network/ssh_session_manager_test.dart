@@ -18,7 +18,24 @@ bool _approvePrompt(
   HostKeyVerificationStatus status,
 ) => true;
 
+/// A client whose close is never confirmed, as over a dead jump host.
+class _StuckClient extends Fake implements SSHClient {
+  @override
+  Future<void> close() => Completer<void>().future;
+}
+
 void main() {
+  testWidgets('closing gives up on a peer that no longer answers', (
+    tester,
+  ) async {
+    var closed = false;
+    unawaited(closeSshClient(_StuckClient()).then((_) => closed = true));
+    await tester.pump(const Duration(seconds: 1));
+    expect(closed, isFalse);
+    await tester.pump(const Duration(seconds: 1));
+    expect(closed, isTrue);
+  });
+
   group('SSHSessionManager Unit Tests', () {
     late AppDatabase db;
     late SSHSessionManager sessionManager;

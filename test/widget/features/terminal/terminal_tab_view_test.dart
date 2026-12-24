@@ -796,7 +796,7 @@ void main() {
       await tester.pumpAndSettle();
     });
 
-    testWidgets('a quick drag-select focuses the pane it selects in', (
+    testWidgets('a pressed pane gets the focus and becomes the active one', (
       tester,
     ) async {
       tester.view.physicalSize = const Size(2400, 1600);
@@ -844,10 +844,46 @@ void main() {
       await gesture.moveBy(const Offset(40, 0));
       await gesture.up();
       await tester.pumpAndSettle();
+      String? active() => container.read(terminalTabsProvider).activeTabId;
       expect(
         FocusManager.instance.primaryFocus?.debugLabel,
         'terminal_$second',
       );
+      // Snippets and the tab bar's buttons go to the active pane, so one that
+      // is focused but not active sends them to another server.
+      expect(active(), second);
+
+      // A right-click is not a tap either, and its menu offers Send Snippet.
+      await tester.tapAt(
+        tester.getCenter(find.byKey(ValueKey(first))),
+        kind: PointerDeviceKind.mouse,
+        buttons: kSecondaryMouseButton,
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('terminal_menu_snippets')), findsOneWidget);
+      expect(FocusManager.instance.primaryFocus, isNotNull);
+      expect(active(), first);
+
+      // Closing a pane's search bar hands the keys back to that pane.
+      await tester.tap(find.byKey(const Key('terminal_menu_find')));
+      await tester.pumpAndSettle();
+      notifier.setActiveTab(second);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('terminal_search_close')));
+      await tester.pumpAndSettle();
+      expect(FocusManager.instance.primaryFocus?.debugLabel, 'terminal_$first');
+      expect(active(), first);
+
+      // ⌘-clicking the other pane still means "both of them": the press alone
+      // must not make the tap forget which pane the user was in.
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.metaLeft);
+      await tester.tap(find.byKey(ValueKey(second)));
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.metaLeft);
+      await tester.pumpAndSettle();
+      expect(container.read(terminalTabsProvider).selectedPaneIds, {
+        first,
+        second,
+      });
 
       await tester.pumpWidget(const SizedBox.shrink());
       container.dispose();

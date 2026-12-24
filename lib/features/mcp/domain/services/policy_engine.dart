@@ -58,7 +58,7 @@ class PolicyEngine {
 
     // Classified once, reused by both the interactive check (step 2) and the
     // matrix lookup (steps 5-6).
-    final classification = classifier.classify(ctx.command);
+    final classification = classifier.classify(ctx.command, cwd: ctx.cwd);
 
     // 2. Interactive commands are refused unconditionally, before any rule
     // gets a say.
@@ -135,7 +135,9 @@ class PolicyEngine {
   /// In a session running as another user, anything but a plain read gets
   /// at least the answer the same command behind `sudo` would: the user
   /// approved the switch once, not everything the agent then does as that
-  /// user, and `sudo` stays a human's call even in autonomous mode.
+  /// user, and `sudo` stays a human's call even in autonomous mode. Letting
+  /// [RiskCategory.readonlySafe] through is only sound because
+  /// `classifyReadonly` fails closed and refuses credential files.
   PolicyAction _runAsFloor(
     PolicyAction action,
     RiskCategory category,

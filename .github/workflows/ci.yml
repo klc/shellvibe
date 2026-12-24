@@ -88,10 +88,10 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Set up Flutter
-        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: stable
-          flutter-version: 3.50.0
+          flutter-version: 3.50.3
           cache: true
           pub-cache: true
 
@@ -132,10 +132,10 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Set up Flutter
-        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: stable
-          flutter-version: 3.50.0
+          flutter-version: 3.50.3
           cache: true
           pub-cache: true
 
@@ -174,13 +174,105 @@ jobs:
           java-version: '17'
 
       - name: Set up Flutter
-        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2.23.0
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: stable
-          flutter-version: 3.50.0
+          flutter-version: 3.50.3
           cache: true
           pub-cache: true
 
       # No --no-pub, for the plugin registrant reason in mobile-release.yml.
       - name: Build APK
         run: flutter build apk --release --target-platform android-arm64
+
+  # Whether a pull request touches what only a desktop release build proves:
+  # the dependencies, a runner, or a workflow.
+  desktop-changes:
+    name: Desktop build inputs
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.changes.outputs.build }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          # The checkout is the merge commit; its first parent is the base.
+          fetch-depth: 2
+
+      - name: Compare with the base branch
+        id: changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          changed="$(git diff --name-only HEAD^1 HEAD -- \
+            pubspec.yaml pubspec.lock linux windows macos .github/workflows)"
+          echo "$changed"
+          if [[ -n "$changed" ]]; then
+            echo 'build=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  # The desktop counterpart of the Android job: a plugin or Flutter upgrade
+  # that breaks a release build otherwise shows up when a tag is pushed.
+  # Runners and packages match release.yml, which says why each is pinned.
+  # Nothing is signed or packaged.
+  desktop:
+    name: ${{ matrix.name }} release build
+    needs: desktop-changes
+    if: needs.desktop-changes.outputs.build == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-22.04
+            target: linux
+          - name: macOS
+            os: macos-latest
+            target: macos
+          - name: Windows
+            os: windows-2022
+            target: windows
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang \
+            cmake \
+            imagemagick \
+            libayatana-appindicator3-dev \
+            libgtk-3-dev \
+            liblzma-dev \
+            libsecret-1-dev \
+            ninja-build \
+            pkg-config
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          channel: stable
+          flutter-version: 3.50.3
+          cache: true
+          pub-cache: true
+
+      - name: Resolve dependencies
+        run: flutter pub get
+
+      - name: Build
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          # Read by xcodebuild, as in release.yml's unsigned path.
+          CODE_SIGNING_ALLOWED: 'NO'
+          CODE_SIGNING_REQUIRED: 'NO'
+        run: flutter build "$TARGET" --release --no-pub

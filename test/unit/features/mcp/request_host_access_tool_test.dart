@@ -246,6 +246,32 @@ void main() {
       expect(await auditedDecisions('open_session'), {'host-a': 'denied'});
     });
 
+    test('a remembered runAs does not outlive the host being limited to read '
+        'only', () async {
+      await grantAt(McpAccessMode.guarded);
+      await McpApprovalRepository(db.mcpDao).remember(
+        clientId: 'client-1',
+        hostId: 'host-a',
+        cwd: '',
+        command: 'sudo -u deploy -s',
+        scope: ApprovalScope.always,
+      );
+      await (db.update(db.hosts)..where((h) => h.id.equals('host-a'))).write(
+        const HostsCompanion(mcpDefaultMode: Value('readonly')),
+      );
+
+      await expectLater(
+        openTool().execute(ctx, {'hostId': 'host-a', 'runAs': 'deploy'}),
+        throwsA(
+          isA<McpToolException>().having(
+            (e) => e.code,
+            'code',
+            McpErrorCode.policyDenied,
+          ),
+        ),
+      );
+    });
+
     test('runAs asks the user, and a "no" opens nothing', () async {
       await grantAt(McpAccessMode.guarded);
       final coordinator = _AnswerCommands(approved: false);
@@ -303,6 +329,40 @@ void main() {
 
       expect(await auditedDecisions('open_session'), {'host-a': 'error'});
     });
+  });
+
+  test('a lasting answer replaces the session grant it upgrades', () async {
+    await (db.update(db.hosts)..where((h) => h.id.equals('host-a'))).write(
+      const HostsCompanion(mcpDefaultMode: Value('autonomous')),
+    );
+    await grants.grant(
+      clientId: 'client-1',
+      hostId: 'host-a',
+      mode: McpAccessMode.readonly,
+      connectionScopeId: ctx.connectionScopeId,
+    );
+
+    // Not session scoped: _ApproveAs answers "always".
+    await RequestHostAccessTool(
+      hostsRepository: HostsRepository(hostsDao: db.hostsDao),
+      hostsDao: db.hostsDao,
+      grantRepository: grants,
+      approvalCoordinator: _ApproveAs(McpAccessMode.autonomous),
+      auditRepository: audit,
+    ).execute(ctx, {
+      'hostIds': ['host-a'],
+      'reason': 'deploy',
+      'requestedMode': 'autonomous',
+    });
+
+    expect(
+      await grants.effectiveMode(
+        'client-1',
+        'host-a',
+        connectionScopeId: ctx.connectionScopeId,
+      ),
+      McpAccessMode.autonomous,
+    );
   });
 
   test('a repeat request for a granted host keeps the grant live', () async {

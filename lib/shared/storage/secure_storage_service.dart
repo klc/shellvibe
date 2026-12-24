@@ -1,7 +1,12 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+
+import 'recoverable_secret_file.dart';
 
 /// Standard storage key definitions for [SecureStorageService].
 abstract class SecureStorageKeys {
@@ -69,6 +74,9 @@ abstract class SecureStorageKeys {
 /// is about to be overwritten or removed, skipped), copied into the bundle,
 /// then deleted. Nothing is copied wholesale, so a prompt the user denies fails
 /// that one read exactly as it did before and loses nothing.
+///
+/// On Windows the plugin keeps every secret in one file and deletes it when a
+/// read fails, so there everything goes through [RecoverableSecretFile].
 class SecureStorageService {
   /// The keychain item that holds every other secret on macOS.
   static const String bundleKey = 'shellvibe_secret_bundle';
@@ -79,14 +87,18 @@ class SecureStorageService {
   /// Whether secrets are packed into [bundleKey] instead of one item each.
   final bool _bundled;
 
+  /// Windows only: the plugin's file, with a backup kept beside it.
+  final RecoverableSecretFile? _secretFile;
+
   /// The decoded contents of [bundleKey], once read.
   Map<String, String>? _bundle;
 
   /// Keys whose item from before the bundle has been dealt with this session.
   final Set<String> _settled = {};
 
-  /// Tail of the queue every bundle operation runs on, so two writes cannot
-  /// each start from the same map and drop the other's change.
+  /// Tail of the queue every bundle and [_secretFile] operation runs on, so
+  /// two writes cannot each start from the same map and drop the other's
+  /// change.
   Future<void> _queue = Future.value();
 
   /// Platform options the app stores secrets under.
@@ -126,18 +138,44 @@ class SecureStorageService {
     migrateWithBackup: true,
   );
 
-  /// [bundled] defaults to on for macOS only. `flutter test` reports Android
-  /// as the platform, so tests keep one mock entry per key unless they ask.
-  SecureStorageService({FlutterSecureStorage? storage, bool? bundled})
-    : _storage =
-          storage ??
-          const FlutterSecureStorage(
-            aOptions: androidOptions,
-            iOptions: iosOptions,
-            mOptions: macOsOptions,
-          ),
-      _bundled =
-          bundled ?? (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS);
+  /// [bundled] defaults to on for macOS only, [secretFile] to one for Windows
+  /// only. `flutter test` reports Android as the platform, so tests keep one
+  /// mock entry per key unless they ask.
+  SecureStorageService({
+    FlutterSecureStorage? storage,
+    bool? bundled,
+    RecoverableSecretFile? secretFile,
+  }) : _storage = storage ?? _defaultStorage,
+       _bundled =
+           bundled ??
+           (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS),
+       _secretFile =
+           secretFile ??
+           // The real platform, not only the one a test pretends to be on:
+           // this is a file, and only Windows has it.
+           (!kIsWeb &&
+                   defaultTargetPlatform == TargetPlatform.windows &&
+                   Platform.isWindows
+               ? RecoverableSecretFile(
+                   storage: storage ?? _defaultStorage,
+                   locate: _windowsSecretFile,
+                 )
+               : null);
+
+  static const _defaultStorage = FlutterSecureStorage(
+    aOptions: androidOptions,
+    iOptions: iosOptions,
+    mOptions: macOsOptions,
+  );
+
+  /// Where flutter_secure_storage_windows keeps its file
+  /// (`encryptedJsonFileName`, which it does not export for use).
+  static Future<File> _windowsSecretFile() async => File(
+    p.join(
+      (await getApplicationSupportDirectory()).path,
+      'flutter_secure_storage.dat',
+    ),
+  );
 
   bool _isEntitlementError(Object e) {
     // In release builds an entitlement failure means provisioning is broken:
@@ -255,31 +293,59 @@ class SecureStorageService {
     return bundle;
   }
 
-  Future<String?> _storeRead(String key) => _bundled
-      ? _locked(() async => (await _settle(key, keepValue: true))[key])
-      : _storage.read(key: key);
+  Future<String?> _storeRead(String key) async {
+    if (_secretFile case final file?) {
+      return (await _locked(file.readAll))[key];
+    }
+    return _bundled
+        ? _locked(() async => (await _settle(key, keepValue: true))[key])
+        : _storage.read(key: key);
+  }
 
-  Future<void> _storeWrite(String key, String value) => _bundled
-      ? _locked(() async {
-          final bundle = await _settle(key, keepValue: false, fresh: true);
-          if (bundle[key] != value) await _saveBundle({...bundle, key: value});
-        })
-      : _storage.write(key: key, value: value);
+  Future<void> _storeWrite(String key, String value) async {
+    if (_secretFile case final file?) {
+      return _locked(() => file.write(key, value));
+    }
+    return _bundled
+        ? _locked(() async {
+            final bundle = await _settle(key, keepValue: false, fresh: true);
+            if (bundle[key] != value) {
+              await _saveBundle({...bundle, key: value});
+            }
+          })
+        : _storage.write(key: key, value: value);
+  }
 
-  Future<void> _storeDelete(String key) => _bundled
-      ? _locked(() async {
-          final bundle = await _settle(key, keepValue: false, fresh: true);
-          if (bundle.containsKey(key)) {
-            await _saveBundle(Map.of(bundle)..remove(key));
-          }
-        })
-      : _storage.delete(key: key);
+  Future<void> _storeDelete(String key) async {
+    if (_secretFile case final file?) {
+      return _locked(() => file.delete(key));
+    }
+    return _bundled
+        ? _locked(() async {
+            final bundle = await _settle(key, keepValue: false, fresh: true);
+            if (bundle.containsKey(key)) {
+              await _saveBundle(Map.of(bundle)..remove(key));
+            }
+          })
+        : _storage.delete(key: key);
+  }
 
-  Future<bool> _storeContains(String key) => _bundled
-      ? _locked(
-          () async => (await _settle(key, keepValue: true)).containsKey(key),
-        )
-      : _storage.containsKey(key: key);
+  Future<bool> _storeContains(String key) async {
+    if (_secretFile case final file?) {
+      return (await _locked(file.readAll)).containsKey(key);
+    }
+    return _bundled
+        ? _locked(
+            () async => (await _settle(key, keepValue: true)).containsKey(key),
+          )
+        : _storage.containsKey(key: key);
+  }
+
+  /// Windows: gives up a store that can no longer be opened, so a vault reset
+  /// can start a new one. Does nothing while it opens, or elsewhere.
+  Future<void> discardUnreadable() async {
+    if (_secretFile case final file?) await _locked(file.discardUnreadable);
+  }
 
   /// Writes an arbitrary key-value pair to secure storage.
   Future<void> write({required String key, required String value}) async {

@@ -4,6 +4,11 @@ import 'package:shadcn_ui/shadcn_ui.dart';
 import '../../../../app/theme/shellvibe_tokens.dart';
 import '../../domain/models/variable_declaration.dart';
 
+/// `maxLines` for a field that normally holds one line. A value that already
+/// has several (from an imported runbook, say) gets them all: a one-line field
+/// drops the breaks and glues the lines together at the first key typed.
+int? maxLinesFor(String? value) => (value ?? '').contains('\n') ? null : 1;
+
 /// The "Variables" section of the snippet and runbook editors.
 ///
 /// It lists the `${INPUT:name}` placeholders found in the code, one row each,
@@ -228,6 +233,7 @@ class _VariableRowState extends State<_VariableRow> {
             ShadInput(
               key: Key('variable_default_$name'),
               controller: _default,
+              maxLines: maxLinesFor(_default.text),
               placeholder: const Text('Default value (optional)'),
               onChanged: (_) => _emit(),
             ),
@@ -244,6 +250,7 @@ class _VariableRowState extends State<_VariableRow> {
           ShadInput(
             key: Key('variable_description_$name'),
             controller: _description,
+            maxLines: maxLinesFor(_description.text),
             placeholder: const Text('Description shown when asked (optional)'),
             onChanged: (_) => _emit(),
           ),

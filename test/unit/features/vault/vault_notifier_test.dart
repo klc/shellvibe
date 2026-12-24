@@ -141,9 +141,7 @@ void main() {
         overrides: [
           encryptionEngineProvider.overrideWithValue(fastEngine),
           appDatabaseProvider.overrideWithValue(db),
-          secureStorageServiceProvider.overrideWithValue(
-            _UnreadableKeychain(),
-          ),
+          secureStorageServiceProvider.overrideWithValue(_UnreadableKeychain()),
         ],
         retry: (_, _) => null,
       );
@@ -239,6 +237,27 @@ void main() {
       final state = container.read(vaultProvider);
       expect(state.hasError, isFalse);
       expect(state.value!.status, VaultStatus.unlocked);
+    });
+
+    test('a lock during setup leaves the new password in force', () async {
+      container.dispose();
+      final slow = _GatedEngine(fastEngine);
+      container = newContainer(engine: slow);
+      await container.read(vaultProvider.future);
+      final notifier = container.read(vaultProvider.notifier);
+
+      final setup = notifier.setup('CorrectMasterPassword123!');
+      await slow.started.future;
+      final locking = notifier.lock();
+      slow.release.complete();
+      await setup;
+      await locking;
+
+      final keyService = container.read(vaultKeyServiceProvider);
+      expect(await keyService.isMasterPasswordConfigured(), isTrue);
+      expect(keyService.isUnlockedInMemory, isFalse);
+      expect(container.read(vaultProvider).value!.status, VaultStatus.locked);
+      expect(await notifier.unlock('CorrectMasterPassword123!'), isTrue);
     });
 
     test('an attempt is counted before the derivation finishes', () async {

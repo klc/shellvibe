@@ -10,6 +10,7 @@ void main() {
       bool tray = true,
       void Function()? onReadTray,
       bool throwOnTray = false,
+      int trayHostAfter = 0,
     }) => resolveStartHidden(
       args: args,
       isMacOS: isMacOS,
@@ -19,6 +20,8 @@ void main() {
         if (throwOnTray) throw StateError('storage unavailable');
         return tray;
       },
+      trayHostAvailable: () async => trayHostAfter-- <= 0,
+      trayHostRetryDelay: Duration.zero,
     );
 
     test('the --hidden argument starts hidden on Windows and Linux', () async {
@@ -33,6 +36,21 @@ void main() {
 
     test('a launch at login with the tray off shows the window', () async {
       expect(await resolve(args: [kStartHiddenArgument], tray: false), isFalse);
+    });
+
+    // Stock GNOME: the icon is set without error and shown by nobody.
+    test('nothing to show the tray icon shows the window', () async {
+      expect(
+        await resolve(args: [kStartHiddenArgument], trayHostAfter: 1000),
+        isFalse,
+      );
+    });
+
+    test('a tray that starts after the app still hides it', () async {
+      expect(
+        await resolve(args: [kStartHiddenArgument], trayHostAfter: 3),
+        isTrue,
+      );
     });
 
     test('macOS goes by how the OS launched it, not by an argument', () async {

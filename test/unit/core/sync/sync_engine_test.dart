@@ -895,6 +895,167 @@ void main() {
     );
   });
 
+  group('rows that name one that is not here', () {
+    Future<void> link(
+      _Device d, {
+      Value<String?> jump = const Value.absent(),
+    }) => d.db.hostsDao.updateHostById(
+      'h1',
+      HostsCompanion(jumpHostId: jump, label: const Value('linked')),
+    );
+
+    test('keep the reference across a page boundary', () async {
+      // The bastion was added last, so it is on a later page. The reference
+      // was cleared with the first one, and the next edit made here cleared
+      // it on every device.
+      final a = await device('device-a');
+      final b = await device('device-b');
+      await a.writeHost('h1');
+      await a.engine.push();
+      await a.writeHost('bastion');
+      await link(a, jump: const Value('bastion'));
+      // The order a seed can leave them in: the bastion after its user.
+      final [bastion, h1] = (await a.journal.pending()).toList();
+      await a.journal.discardPending(h1);
+      await a.journal.discardPending(bastion);
+      for (final o in [h1, bastion]) {
+        await a.db.into(a.db.pendingOperations).insert(o);
+        await a.engine.push();
+      }
+
+      log.pageCap = 1;
+      await b.engine.pull();
+      expect((await b.host('h1'))!.jumpHostId, 'bastion');
+
+      await b.db.hostsDao.updateHostById(
+        'h1',
+        const HostsCompanion(label: Value('renamed')),
+      );
+      await b.engine.syncOnce();
+      await a.engine.syncOnce();
+      expect((await a.host('h1'))!.label, 'renamed');
+      expect((await a.host('h1'))!.jumpHostId, 'bastion');
+    });
+
+    test('are still waiting after a restart, and an edit keeps what they '
+        'say', () async {
+      final a = await device('device-a');
+      final b = await device('device-b');
+      await a.writeHost('bastion');
+      await a.writeHost('h1');
+      await link(a, jump: const Value('bastion'));
+      final late = (await a.journal.pending()).firstWhere(
+        (o) => o.entityId == 'bastion',
+      );
+      await a.journal.discardPending(late);
+      await a.engine.push();
+      await b.engine.pull();
+      expect((await b.host('h1'))!.jumpHostId, isNull);
+
+      // Edited here while the bastion is still on its way, by a user who
+      // cannot have cleared what was never shown.
+      await b.db.hostsDao.updateHostById(
+        'h1',
+        const HostsCompanion(label: Value('renamed')),
+      );
+
+      // Another engine over the same database: a restart.
+      final restarted = SyncEngine(
+        db: b.db,
+        journal: b.journal,
+        api: log,
+        syncKey: syncKey,
+        vaultKey: () async => b.dek,
+      );
+      await a.db.into(a.db.pendingOperations).insert(late);
+      await a.engine.push();
+      await restarted.syncOnce();
+      expect((await b.host('h1'))!.jumpHostId, 'bastion');
+
+      await a.engine.pull();
+      expect((await a.host('h1'))!.label, 'renamed');
+      expect((await a.host('h1'))!.jumpHostId, 'bastion');
+    });
+
+    test('a child of a row deleted elsewhere comes back with it', () async {
+      // Added on b while a was deleting the host, and unknown there. It went
+      // with the host on every device but was written off on none, so the
+      // three disagreed about it once the host was restored.
+      final a = await device('device-a');
+      final b = await device('device-b');
+      final c = await device('device-c');
+      await a.writeHost('h1');
+      for (final d in [a, b, c]) {
+        await d.engine.syncOnce();
+      }
+      await b.db.tunnelsDao.insertRule(
+        PortForwardRulesCompanion.insert(
+          id: 'p1',
+          hostId: 'h1',
+          type: 'local',
+          localPort: 8080,
+        ),
+      );
+      await b.engine.push();
+      await c.engine.pull();
+      await a.db.hostsDao.deleteHost('h1');
+      for (final d in [a, b, c]) {
+        await d.engine.syncOnce();
+        expect(await d.db.tunnelsDao.getRuleById('p1'), isNull);
+      }
+
+      await a.journal.restoreFromTrash(entityType: 'hosts', entityId: 'h1');
+      for (final d in [a, b, c, a]) {
+        await d.engine.syncOnce();
+      }
+      for (final d in [a, b, c]) {
+        expect(await d.db.tunnelsDao.getRuleById('p1'), isNotNull);
+      }
+    });
+  });
+
+  group('this device\'s own operations', () {
+    test('coming back never touch a change waiting to be sent', () async {
+      final a = await device('device-a');
+      await a.writeHost('h1', label: 'sent');
+      await a.writeHost('h2', label: 'sent');
+      await a.engine.push();
+      await a.writeHost('h1', label: 'waiting');
+      await a.db.hostsDao.deleteHost('h2');
+      final waiting = await a.journal.pending();
+
+      // Even from the very start of the log.
+      await a.journal.rewindPull();
+      final result = await a.engine.pull();
+
+      expect(result.pulled, 0);
+      expect((await a.host('h1'))!.label, 'waiting');
+      expect(await a.host('h2'), isNull);
+      expect(await a.journal.pending(), waiting);
+    });
+
+    test('a late edit that beats a delete empties its place in the '
+        'trash', () async {
+      final a = await device('device-a');
+      final b = await device('device-b');
+      await a.writeHost('h1', label: 'first');
+      await a.engine.syncOnce();
+      await b.engine.syncOnce();
+      await b.writeHost('pad');
+      await b.writeHost('h1', label: 'edited on b');
+      await a.db.hostsDao.deleteHost('h1');
+      for (final d in [a, b, a]) {
+        await d.engine.syncOnce();
+      }
+
+      expect((await a.host('h1'))!.label, 'edited on b');
+      expect(
+        await a.journal.tombstoneFor(entityType: 'hosts', entityId: 'h1'),
+        isNull,
+      );
+    });
+  });
+
   group('rows from another build', () {
     test('a column the sender does not know is left as it is', () async {
       // A phone one release behind renames a runbook. Its row has no

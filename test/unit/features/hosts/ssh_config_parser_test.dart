@@ -35,6 +35,24 @@ void main() {
       expect(doc.warnings, isEmpty);
     });
 
+    test('a # inside a word is not a comment', () {
+      final doc = parser.parse(
+        'User foo#bar\n'
+        'IdentityFile ~/.ssh/key#1 # the first\n'
+        'IdentityFile "my key"#2\n'
+        r'IdentityFile a\ #b'
+        '\n'
+        'User x\t#tab\n',
+      );
+      expect(doc.directives.map((d) => d.args).toList(), [
+        ['foo#bar'],
+        ['~/.ssh/key#1'],
+        ['my key#2'],
+        ['a #b'],
+        ['x'],
+      ]);
+    });
+
     test('backslashes outside the OpenSSH escape set stay literal', () {
       final doc = parser.parse(r'IdentityFile C:\Users\me\.ssh\id_ed25519');
       expect(doc.directives.single.args, [r'C:\Users\me\.ssh\id_ed25519']);
@@ -45,7 +63,10 @@ void main() {
         r'IdentityFile C:\\keys\ dir\"a\'
         "'b",
       );
-      expect(doc.directives.single.args, [r'C:\keys dir"a' "'b"]);
+      expect(doc.directives.single.args, [
+        r'C:\keys dir"a'
+            "'b",
+      ]);
     });
 
     test('single quotes group arguments like double quotes', () {
@@ -79,7 +100,9 @@ void main() {
       expect(doc.directives[2].keyword, 'host');
       expect(doc.directives[2].args, ['alias']);
       expect(doc.directives[3].keyword, 'sendenv');
-      expect(doc.directives[3].args, ['LC_ALL=C'], reason: '= inside a value must survive');
+      expect(doc.directives[3].args, [
+        'LC_ALL=C',
+      ], reason: '= inside a value must survive');
       expect(doc.directives[4].args, ['2222']);
     });
 
@@ -99,8 +122,7 @@ void main() {
       final doc = parser.parse('User "root');
       expect(doc.directives.single.args, ['root']);
       expect(doc.warnings, hasLength(1));
-      expect(doc.warnings.single.severity,
-          SshConfigWarningSeverity.info);
+      expect(doc.warnings.single.severity, SshConfigWarningSeverity.info);
     });
 
     test('records source and line numbers', () {

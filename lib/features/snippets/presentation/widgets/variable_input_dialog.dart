@@ -7,6 +7,7 @@ import '../../../../app/widgets/adaptive_modal.dart';
 import '../../../../app/widgets/shellvibe_ui.dart';
 import '../../domain/models/variable_declaration.dart';
 import '../notifiers/remembered_variables.dart';
+import 'variables_editor.dart' show maxLinesFor;
 
 /// Dialog to prompt the user for variable inputs in placeholders.
 ///
@@ -155,6 +156,7 @@ class _VariableInputDialogState extends ConsumerState<VariableInputDialog> {
       VariableType.text => ShadInput(
         key: Key('variable_input_$name'),
         controller: _controllers[name],
+        maxLines: maxLinesFor(_controllers[name]!.text),
         placeholder: Text('Enter value for \${INPUT:$name}'),
       ),
     };

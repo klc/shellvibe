@@ -87,6 +87,39 @@ void main() {
     expect(stored['mcp_settings_b'], contains('"masterEnabled":false'));
   });
 
+  test('panic stops the server before it revokes, and revokes even if that '
+      'fails', () async {
+    await boot({'mcp_settings_a': '{"masterEnabled":true}'});
+    await db.workspacesDao.insertWorkspace(
+      WorkspacesCompanion.insert(id: 'a', name: 'a', createdAt: DateTime(2026)),
+    );
+    await db.mcpDao.insertClient(
+      McpClientsCompanion.insert(
+        id: 'client-a',
+        workspaceId: 'a',
+        name: 'Agent',
+        tokenHash: 'hash-a',
+        createdAt: DateTime(2026),
+      ),
+    );
+    Future<bool> revoked() async =>
+        (await db.mcpDao.getClientById('client-a'))!.revokedAt != null;
+    bool? revokedAtStop;
+    controller.onStop = () async {
+      revokedAtStop = await revoked();
+      throw StateError('endpoint file');
+    };
+
+    await expectLater(
+      container.read(mcpSettingsProvider.notifier).panic(),
+      throwsStateError,
+    );
+    controller.onStop = null;
+
+    expect(revokedAtStop, isFalse);
+    expect(await revoked(), isTrue);
+  });
+
   test('panic leaves an audit row for every client it revokes', () async {
     await boot({'mcp_settings_a': '{"masterEnabled":true}'});
     await db.workspacesDao.insertWorkspace(
@@ -138,6 +171,40 @@ void main() {
     },
   );
 
+  test('two quick setting changes both stay', () async {
+    final stored = <String, String>{};
+    await boot(stored);
+    final notifier = container.read(mcpSettingsProvider.notifier);
+
+    await Future.wait([
+      notifier.setToolGroupEnabled(McpToolGroup.fileTransfer, false),
+      notifier.setToolGroupEnabled(McpToolGroup.addHost, false),
+      notifier.setDefaultCommandTimeoutSeconds(90),
+      notifier.setSessionIdleTimeoutMinutes(5),
+      notifier.setMasterEnabled(true),
+    ]);
+
+    const off = {McpToolGroup.fileTransfer, McpToolGroup.addHost};
+    final state = container.read(mcpSettingsProvider).value!;
+    expect(state.disabledToolGroups, off);
+    expect(state.defaultCommandTimeoutSeconds, 90);
+    expect(state.sessionIdleTimeoutMinutes, 5);
+    expect(state.masterEnabled, isTrue);
+    expect(container.read(mcpToolSwitchesProvider).disabled, off);
+    expect(
+      stored['mcp_disabled_tool_groups'],
+      allOf(contains('fileTransfer'), contains('addHost')),
+    );
+    expect(
+      stored['mcp_settings_a'],
+      allOf(
+        contains('"defaultCommandTimeoutSeconds":90'),
+        contains('"sessionIdleTimeoutMinutes":5'),
+        contains('"masterEnabled":true'),
+      ),
+    );
+  });
+
   test('switched-off tool groups are applied at launch', () async {
     await boot({'mcp_disabled_tool_groups': '["addHost","noSuchGroup"]'});
     expect(container.read(mcpToolSwitchesProvider).disabled, {
@@ -168,8 +235,12 @@ class _Workspace extends ActiveWorkspaceIdNotifier {
 class _FakeController extends McpServerController {
   _FakeController(String Function() active)
     : super(
-        transportFactory: ({required onRequest, required authenticate}) =>
-            throw UnimplementedError(),
+        transportFactory:
+            ({
+              required onRequest,
+              required onNotification,
+              required authenticate,
+            }) => throw UnimplementedError(),
         clients: McpClientRepository(_NoDao()),
         onRequest: (_, _, _) async => null,
         isVaultAvailable: () => true,
@@ -178,6 +249,7 @@ class _FakeController extends McpServerController {
 
   String? _bound;
   int stops = 0;
+  Future<void> Function()? onStop;
 
   @override
   bool get isRunning => _bound != null;
@@ -196,6 +268,7 @@ class _FakeController extends McpServerController {
   Future<void> stop() async {
     if (_bound != null) stops++;
     _bound = null;
+    await onStop?.call();
   }
 }
 

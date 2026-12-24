@@ -61,12 +61,14 @@ final class McpClientRepositoryProvider
 String _$mcpClientRepositoryHash() =>
     r'b361747d6729e595a46178503f67fc8eea5e7474';
 
-/// Auto-disposing provider for [McpGrantRepository].
+/// Provider for [McpGrantRepository]. `keepAlive`: it holds the "this session"
+/// grants, which must last as long as the connections they belong to.
 
 @ProviderFor(mcpGrantRepository)
 final mcpGrantRepositoryProvider = McpGrantRepositoryProvider._();
 
-/// Auto-disposing provider for [McpGrantRepository].
+/// Provider for [McpGrantRepository]. `keepAlive`: it holds the "this session"
+/// grants, which must last as long as the connections they belong to.
 
 final class McpGrantRepositoryProvider
     extends
@@ -76,14 +78,15 @@ final class McpGrantRepositoryProvider
           McpGrantRepository
         >
     with $Provider<McpGrantRepository> {
-  /// Auto-disposing provider for [McpGrantRepository].
+  /// Provider for [McpGrantRepository]. `keepAlive`: it holds the "this session"
+  /// grants, which must last as long as the connections they belong to.
   McpGrantRepositoryProvider._()
     : super(
         from: null,
         argument: null,
         retry: null,
         name: r'mcpGrantRepositoryProvider',
-        isAutoDispose: true,
+        isAutoDispose: false,
         dependencies: null,
         $allTransitiveDependencies: null,
       );
@@ -112,7 +115,7 @@ final class McpGrantRepositoryProvider
 }
 
 String _$mcpGrantRepositoryHash() =>
-    r'faf24a2407f3f050bd4232ce7c7da8a0716a96ba';
+    r'b2357954d661d6d8bc46fcaa7726f011eefddd40';
 
 /// Auto-disposing provider for [McpApprovalRepository].
 

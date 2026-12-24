@@ -123,16 +123,27 @@ class TunnelsNotifier extends _$TunnelsNotifier {
   Future<void> updateRule(TunnelRuleModel rule) async {
     if (!ref.mounted) return;
     final repository = ref.read(tunnelRepositoryProvider);
+    final engine = ref.read(tunnelEngineProvider);
+    final pool = ref.read(tunnelSshPoolProvider);
+    final old = state.rules.where((r) => r.id == rule.id).firstOrNull;
     await repository.updateRule(rule);
+    // A forward keeps running the way it was started. Left up, its card would
+    // show the new port while the old one is the one open.
+    if (old == null || !old.forwardsLike(rule)) {
+      await engine.stopTunnel(rule.id);
+      await pool.release(rule.id);
+    }
     await loadRules();
   }
 
   Future<void> deleteRule(String id) async {
     if (!ref.mounted) return;
     try {
-      await ref.read(tunnelEngineProvider).stopTunnel(id);
-      await ref.read(tunnelSshPoolProvider).release(id);
+      // Read up front: leaving the screen meanwhile disposes this notifier.
       final repository = ref.read(tunnelRepositoryProvider);
+      final pool = ref.read(tunnelSshPoolProvider);
+      await ref.read(tunnelEngineProvider).stopTunnel(id);
+      await pool.release(id);
       await repository.deleteRule(id);
       await loadRules();
     } catch (_) {
@@ -173,6 +184,7 @@ class TunnelsNotifier extends _$TunnelsNotifier {
     }
     final engine = ref.read(tunnelEngineProvider);
     final pool = ref.read(tunnelSshPoolProvider);
+    final stops = engine.stopCount(rule.id);
 
     final SSHClient sshClient;
     final reusable = _liveTerminalClientFor(rule.hostId);
@@ -205,6 +217,13 @@ class TunnelsNotifier extends _$TunnelsNotifier {
         identity: identity,
         onHostKeyPrompt: onHostKeyPrompt,
       );
+    }
+
+    // Stopped, edited or deleted while connecting: opening the port now would
+    // leave one no rule on screen accounts for.
+    if (engine.stopCount(rule.id) != stops) {
+      await pool.release(rule.id);
+      return;
     }
 
     try {
@@ -252,8 +271,12 @@ class TunnelsNotifier extends _$TunnelsNotifier {
   /// Best effort: a rule that cannot start (its port already taken) must not
   /// keep the others from starting, and the engine reports it as failed.
   Future<void> autoStartRulesForHost(String hostId) async {
-    final rules = await ref.read(tunnelRepositoryProvider).getAutoStartRules();
+    final repository = ref.read(tunnelRepositoryProvider);
+    final rules = await repository.getAutoStartRules();
     for (final rule in rules.where((rule) => rule.hostId == hostId)) {
+      // Read again: the ones before it took time to start, and the rule can
+      // have been edited or deleted since.
+      if (!(await repository.getAutoStartRules()).contains(rule)) continue;
       if (!ref.mounted) return;
       if (ref.read(tunnelEngineProvider).isTunnelActive(rule.id)) continue;
       try {

@@ -25,11 +25,27 @@ class McpToolContext {
   /// be dropped when the agent disconnects.
   final String connectionScopeId;
 
+  /// Set by the dispatcher; null outside it (tests), where nothing cancels.
+  final McpCancellation? cancellation;
+
+  bool get isCancelled => cancellation?.isCancelled ?? false;
+
+  /// Call after an `await`, right before anything that cannot be taken back:
+  /// the call may have been given up on meanwhile.
+  void throwIfCancelled() {
+    if (!isCancelled) return;
+    throw const McpToolException(
+      McpErrorCode.internal,
+      'The call was cancelled.',
+    );
+  }
+
   const McpToolContext({
     required this.clientId,
     required this.clientName,
     required this.workspaceId,
     required this.connectionScopeId,
+    this.cancellation,
   });
 }
 

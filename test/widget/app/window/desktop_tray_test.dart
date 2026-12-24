@@ -18,6 +18,7 @@ import 'package:shellvibe/core/network/providers/network_providers.dart';
 import 'package:shellvibe/features/bookmarks/presentation/notifiers/bookmarks_notifier.dart';
 import 'package:shellvibe/features/hosts/presentation/dialogs/connect_credentials_dialog.dart';
 import 'package:shellvibe/features/hosts/presentation/notifiers/hosts_notifier.dart';
+import 'package:shellvibe/features/mcp/data/mcp_server_controller.dart';
 import 'package:shellvibe/features/settings/presentation/notifiers/settings_notifier.dart';
 import 'package:shellvibe/features/templates/presentation/notifiers/templates_notifier.dart';
 import 'package:shellvibe/features/terminal/presentation/notifiers/terminal_tabs_notifier.dart';
@@ -155,14 +156,17 @@ void main() {
     WidgetTester tester, {
     bool withNavigator = false,
     VaultState vault = const VaultState(status: VaultStatus.unlocked),
+    McpServerController? mcp,
   }) async {
     final container = ProviderContainer(
       overrides: [
         appDatabaseProvider.overrideWithValue(db),
         localPtyManagerProvider.overrideWithValue(_NoShellPtyManager()),
         vaultProvider.overrideWith(() => _TestVault(vault)),
+        if (mcp != null) mcpServerControllerProvider.overrideWithValue(mcp),
       ],
     );
+    if (mcp != null) container.read(mcpServerControllerProvider);
     await container.read(settingsProvider.future);
     await container.read(vaultProvider.future);
 
@@ -322,6 +326,37 @@ void main() {
 
       await unpump(tester, container);
     });
+
+    // Its endpoint file would otherwise go on naming a port anyone on the
+    // machine can take.
+    for (final hangs in [false, true]) {
+      testWidgets(
+        'stops the MCP server first${hangs ? ', but does not wait '
+                  'forever' : ''}',
+        (tester) async {
+          debugTrayInterceptsCloseOverride = true;
+          final order = <String>[];
+          final container = await pumpTray(
+            tester,
+            mcp: _FakeMcpController(() async {
+              order.add(
+                windowCalls.any((c) => c.method == 'destroy') ? 'late' : 'stop',
+              );
+              if (hangs) await Completer<void>().future;
+            }),
+          );
+
+          clickTray(tester, TrayKeys.quit);
+          await settle(tester);
+          if (hangs) await tester.pump(const Duration(seconds: 2));
+          await settle(tester);
+
+          expect(order, ['stop']);
+          expect(windowCalls.map((c) => c.method), contains('destroy'));
+          await unpump(tester, container);
+        },
+      );
+    }
 
     testWidgets('closing the window with the tray off asks the same way', (
       tester,
@@ -864,6 +899,15 @@ class _FakeSshClient extends Fake implements SSHClient {
   /// Never completes: the client stays connected for the whole test.
   @override
   Future<void> get done => Completer<void>().future;
+}
+
+class _FakeMcpController extends Fake implements McpServerController {
+  _FakeMcpController(this.onStop);
+
+  final Future<void> Function() onStop;
+
+  @override
+  Future<void> stop() => onStop();
 }
 
 /// A vault whose state the test sets directly, with no key service behind it.

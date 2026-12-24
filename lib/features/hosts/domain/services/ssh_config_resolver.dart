@@ -20,11 +20,14 @@ typedef SshConfigDirLister = FutureOr<List<String>?> Function(String dirPath);
 /// * first-obtained-wins for single-value options; accumulation for
 ///   `IdentityFile` and the forward directives
 /// * `Match` evaluation — `all`, `host` (against the *resolved* hostname,
-///   after `Hostname` substitution), `user`; unsupported criteria skip the
-///   stanza with a warning
+///   after `Hostname` substitution) and `originalhost`, both ignoring case,
+///   `user`; unsupported criteria skip the stanza with a warning
 /// * `Include` flattening with `~`, token, env-var and glob expansion, and
 ///   cycle detection; relative paths resolve under `~/.ssh` (man page rule);
-///   includes inside a `Host`/`Match` block are skipped with a warning
+///   an included file's last stanza ends with the file; includes inside a
+///   `Host`/`Match` block are skipped with a warning
+/// * of `ProxyJump` and `ProxyCommand` the first one given wins, `none`
+///   included
 /// * `%` token expansion for `Hostname`, `User`, `IdentityFile`, `ProxyJump`,
 ///   `ProxyCommand` and `Include`; unresolvable tokens stay literal and are
 ///   reported
@@ -142,6 +145,16 @@ class SshConfigResolver {
           final sub = await _flatten(includePath, includedContent, visited);
           visited.remove(includePath);
           directives.addAll(sub.directives);
+          // The included file's last stanza ends with it: what follows here
+          // applies to every host again.
+          directives.add(
+            SshConfigDirective(
+              keyword: 'match',
+              args: const ['all'],
+              source: d.source,
+              line: d.line,
+            ),
+          );
           warnings.addAll(sub.warnings);
         }
         continue;
@@ -154,7 +167,8 @@ class SshConfigResolver {
 
   /// Expands one `Include` directive into concrete file paths: `~`, env vars,
   /// `%` tokens, relative-path defaulting to `~/.ssh` (man page rule), and
-  /// glob expansion (`*`, `?`, `[...]`) with lexical ordering.
+  /// glob expansion (`*`, `?`, `[...]`, in any part of the path) with lexical
+  /// ordering.
   Future<List<String>> _expandIncludeArgs(SshConfigDirective d) async {
     final result = <String>[];
     for (final raw in d.args) {
@@ -165,18 +179,25 @@ class SshConfigResolver {
       if (!p.isAbsolute(expanded)) {
         expanded = '$homePath/.ssh/$expanded';
       }
-      if (_hasGlobChars(expanded)) {
-        final dir = p.dirname(expanded);
-        final entries = await lister(dir);
-        if (entries == null) continue;
-        final pattern = p.basename(expanded);
-        final matches =
-            entries.where((e) => _globMatch(pattern, e, classes: true)).toList()
-              ..sort();
-        result.addAll(matches.map((e) => p.join(dir, e)));
-      } else {
-        result.add(expanded);
+      // The parts from the first one with a wildcard on; what they match is
+      // looked up a directory at a time, so only existing paths come out.
+      final parts = <String>[];
+      while (_hasGlobChars(expanded!)) {
+        parts.insert(0, p.basename(expanded));
+        expanded = p.dirname(expanded);
       }
+      var paths = [expanded];
+      for (final part in parts) {
+        paths = [
+          for (final dir in paths)
+            for (final entry in await lister(dir) ?? const <String>[])
+              // As in glob(3), a leading dot has to be written out.
+              if ((!entry.startsWith('.') || part.startsWith('.')) &&
+                  _globMatch(part, entry, classes: true))
+                p.join(dir, entry),
+        ];
+      }
+      result.addAll(paths..sort());
     }
     return result;
   }
@@ -205,10 +226,13 @@ class SshConfigResolver {
 
   // ── Per-alias resolution ────────────────────────────────────────────────
 
+  /// [jumpTargets] is off while a jump host is itself being looked up, whose
+  /// own jump host does not matter then.
   ResolvedSshConfig _resolveAlias(
     List<SshConfigDirective> directives,
-    String alias,
-  ) {
+    String alias, {
+    bool jumpTargets = true,
+  }) {
     String? hostname;
     String? username;
     int? port;
@@ -218,8 +242,9 @@ class SshConfigResolver {
     final forwards = <SshForwardDraft>[];
     final warnings = <SshConfigWarning>[];
     SshJumpHostDraft? jumpHost;
-    var jumpSet = false;
-    var proxyCommandSet = false;
+    // ProxyJump and ProxyCommand compete: once either is given, `none`
+    // included, later ones of both are ignored.
+    var proxySet = false;
 
     var stanzaActive = true;
 
@@ -321,10 +346,10 @@ class SshConfigResolver {
               break;
 
             case 'proxyjump':
-              if (jumpSet) break; // first-wins, `none` included
-              jumpSet = true;
+              if (proxySet) break;
+              proxySet = true;
               final spec = d.args.join(' ');
-              if (spec == 'none') {
+              if (spec.toLowerCase() == 'none') {
                 jumpHost = null;
               } else {
                 jumpHost = _parseJumpSpec(spec);
@@ -335,9 +360,12 @@ class SshConfigResolver {
               break;
 
             case 'proxycommand':
-              if (proxyCommandSet) break;
-              proxyCommandSet = true;
+              if (proxySet) break;
+              proxySet = true;
               final tokens = d.args;
+              if (tokens.length == 1 && tokens.first.toLowerCase() == 'none') {
+                break;
+              }
               if (tokens.isNotEmpty &&
                   tokens.first == 'ssh' &&
                   tokens.contains('-W')) {
@@ -431,9 +459,32 @@ class SshConfigResolver {
       username: username,
       port: port ?? 22,
       identityFiles: identityFiles,
-      jumpHost: jumpHost,
+      jumpHost: jumpTargets ? _withTarget(directives, jumpHost) : jumpHost,
       forwards: forwards,
       warnings: warnings,
+    );
+  }
+
+  /// [hop] and the hops before it, each with its [SshJumpHostDraft.target]:
+  /// `ssh` dials a jump host as a destination of its own, through this same
+  /// config, with the hop's user and port as command line options.
+  SshJumpHostDraft? _withTarget(
+    List<SshConfigDirective> directives,
+    SshJumpHostDraft? hop,
+  ) {
+    if (hop == null) return null;
+    final config = _resolveAlias(directives, hop.host, jumpTargets: false);
+    return SshJumpHostDraft(
+      username: hop.username,
+      host: hop.host,
+      port: hop.port,
+      via: _withTarget(directives, hop.via),
+      target: ResolvedSshConfig(
+        alias: hop.host,
+        hostname: config.hostname,
+        username: hop.username ?? config.username,
+        port: hop.port ?? config.port,
+      ),
     );
   }
 
@@ -534,12 +585,14 @@ class SshConfigResolver {
           );
         }
 
-        final target = token == 'host'
-            ? hostname
-            : token == 'originalhost'
-            ? alias
-            : username;
-        var matched = _patternListWithNegation(patterns, target);
+        // OpenSSH matches host names here without regard to case, unlike
+        // users and `Host` patterns.
+        var matched = switch (token) {
+          'user' => _patternListWithNegation(patterns, username),
+          _ => _patternListWithNegation([
+            for (final pattern in patterns) pattern.toLowerCase(),
+          ], (token == 'host' ? hostname : alias).toLowerCase()),
+        };
         if (negated) matched = !matched;
         if (!matched) active = false;
         continue;
@@ -720,8 +773,8 @@ class SshConfigResolver {
     return buffer.toString();
   }
 
-  /// A `ProxyJump` value: comma-separated `[user@]host[:port]` hops, dialed in
-  /// order. Returns the last hop (the one the target connects through), with
+  /// A `ProxyJump` value: comma-separated `[user@]host[:port]` or
+  /// `ssh://[user@]host[:port]` hops, dialed in order. Returns the last hop (the one the target connects through), with
   /// the earlier ones chained on [SshJumpHostDraft.via]; null when any hop is
   /// unparsable.
   SshJumpHostDraft? _parseJumpSpec(String spec) {
@@ -739,9 +792,16 @@ class SshConfigResolver {
     return chain;
   }
 
-  /// One `[user@]host[:port]` hop, with bracket-wrapped IPv6 addresses.
+  /// One `[user@]host[:port]` hop, with bracket-wrapped IPv6 addresses, or
+  /// the same as an `ssh://` URI.
   SshJumpHostDraft? _parseJumpHop(String spec) {
     var s = spec.trim();
+    final isUri = s.startsWith('ssh://');
+    if (isUri) {
+      s = s.substring('ssh://'.length);
+      if (s.endsWith('/')) s = s.substring(0, s.length - 1);
+      if (s.contains('/')) return null; // a path means nothing here
+    }
     if (s.isEmpty) return null;
 
     String? user;
@@ -749,6 +809,15 @@ class SshConfigResolver {
     if (at != -1) {
       user = s.substring(0, at).trim();
       s = s.substring(at + 1).trim();
+      if (isUri) {
+        if (user.contains(RegExp('%(?![0-9A-Fa-f]{2})'))) return null;
+        try {
+          // `user;param`: connection parameters are ignored, as in OpenSSH.
+          user = Uri.decodeComponent(user.split(';').first);
+        } on FormatException {
+          return null; // not UTF-8
+        }
+      }
       if (user.isEmpty) user = null;
     }
 

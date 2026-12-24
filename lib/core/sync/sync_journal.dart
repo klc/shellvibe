@@ -86,24 +86,15 @@ final class SyncJournal {
   }) => db.transaction(() async {
     final result = await write();
 
-    final payload = await SyncRowCodec.read(db, entityType, entityId);
     // The write left no row: there is nothing to tell anyone about, and
     // inventing an operation for it would send a payload that does not exist.
-    if (payload == null) return result;
+    if (!await SyncRowWriter.exists(db, entityType, entityId)) return result;
 
-    await _write(
-      entityType: entityType,
-      entityId: entityId,
-      operation: 'upsert',
-      payload: jsonEncode(payload),
-    );
+    await _recordUpsert(entityType, entityId);
 
     // An id that is written again is no longer deleted. Leaving the tombstone
     // would make this device drop its own row the next time it reconciled.
-    await (db.delete(db.syncTombstones)..where(
-          (t) => t.entityType.equals(entityType) & t.entityId.equals(entityId),
-        ))
-        .go();
+    await dropTombstone(entityType: entityType, entityId: entityId);
 
     return result;
   });
@@ -130,9 +121,15 @@ final class SyncJournal {
     final cascaded = body == null
         ? const <({String type, String id})>[]
         : await _cascadeTargets(entityType, entityId);
+    //
+    // The columns nulled by the cascaded rows count too: deleting a workspace
+    // takes the jump host of a host filed somewhere else.
     final rewritten = body == null
         ? const <({String type, String id})>[]
-        : await _setNullTargets(entityType, entityId);
+        : [
+            for (final gone in [(type: entityType, id: entityId), ...cascaded])
+              ...await _setNullTargets(gone.type, gone.id),
+          ];
 
     final bodies = <({String type, String id}), String>{
       for (final target in cascaded)
@@ -155,20 +152,32 @@ final class SyncJournal {
 
     // These rows still exist; the database only nulled a column. They are
     // changes like any other, so they go out as upserts.
-    for (final target in rewritten) {
-      final payload = await SyncRowCodec.read(db, target.type, target.id);
-      if (payload == null) continue;
+    for (final target in rewritten.toSet()) {
+      if (!await SyncRowWriter.exists(db, target.type, target.id)) continue;
 
-      await _write(
-        entityType: target.type,
-        entityId: target.id,
-        operation: 'upsert',
-        payload: jsonEncode(payload),
-      );
+      await _recordUpsert(target.type, target.id);
     }
 
     return result;
   });
+
+  /// Queues the row as it stands, references this device cannot show
+  /// included.
+  ///
+  /// Those columns read null here because their target is missing, not
+  /// because anyone cleared them. Sent as null, the next edit of the row
+  /// cleared them on every device.
+  Future<void> _recordUpsert(String entityType, String entityId) async {
+    final row = (await currentRow(entityType, entityId))!;
+
+    await _write(
+      entityType: entityType,
+      entityId: entityId,
+      operation: 'upsert',
+      payload: jsonEncode(row),
+    );
+    await settle(entityType, entityId, row);
+  }
 
   Future<void> _recordDelete(
     String entityType,
@@ -184,6 +193,7 @@ final class SyncJournal {
       payload: null,
       clock: clock,
     );
+    await _dropUnresolved(entityType, entityId);
 
     await db
         .into(db.syncTombstones)
@@ -238,11 +248,65 @@ final class SyncJournal {
   }
 
   /// Rows this device deleted that can still be brought back.
-  Future<List<SyncTombstone>> trash() =>
-      (db.select(db.syncTombstones)
-            ..where((t) => t.body.isNotNull())
-            ..orderBy([(t) => OrderingTerm.desc(t.deletedAt)]))
-          .get();
+  ///
+  /// Not one that is back already. A newer edit from another device, or a
+  /// restored backup, brings a deleted row back without the trash being
+  /// asked, and offering the deleted copy would put it over that edit.
+  Future<List<SyncTombstone>> trash() async {
+    final entries =
+        await (db.select(db.syncTombstones)
+              ..where((t) => t.body.isNotNull() & _isTombstone(t))
+              ..orderBy([(t) => OrderingTerm.desc(t.deletedAt)]))
+            .get();
+
+    return [
+      for (final entry in entries)
+        if (!await SyncRowWriter.exists(db, entry.entityType, entry.entityId))
+          entry,
+    ];
+  }
+
+  /// Drops the note that a row was deleted here: it is back.
+  Future<void> dropTombstone({
+    required String entityType,
+    required String entityId,
+  }) =>
+      (db.delete(db.syncTombstones)..where(
+            (t) =>
+                t.entityType.equals(entityType) & t.entityId.equals(entityId),
+          ))
+          .go();
+
+  /// Whether what this device holds for a row is the write made at [clock]
+  /// by [deviceId], or a later one.
+  ///
+  /// Entity level last-writer-wins, ordered by `(clock, deviceId)`. The
+  /// device id breaks the tie so two devices that produced the same clock
+  /// offline still reach the same answer -- determinism is the only thing a
+  /// merge rule has to provide.
+  ///
+  /// The very same write counts as held, unless its row is not here: builds
+  /// before this one let a delete from another device take rows along
+  /// without keeping what they said.
+  Future<bool> covers({
+    required String entityType,
+    required String entityId,
+    required int clock,
+    required String deviceId,
+    required bool isDelete,
+  }) async {
+    final version = await versionFor(
+      entityType: entityType,
+      entityId: entityId,
+    );
+    if (version == null) return false;
+    if (version.logicalClock != clock) return version.logicalClock > clock;
+
+    final byDevice = version.deviceId.compareTo(deviceId);
+    if (byDevice != 0) return byDevice > 0;
+
+    return isDelete || await currentRow(entityType, entityId) != null;
+  }
 
   /// The clock a row currently stands at on this device.
   ///
@@ -279,6 +343,14 @@ final class SyncJournal {
         ),
       );
 
+  /// Forgets where a row stands, so the log can say it again.
+  Future<void> forgetVersion(String entityType, String entityId) =>
+      (db.delete(db.syncEntityVersions)..where(
+            (t) =>
+                t.entityType.equals(entityType) & t.entityId.equals(entityId),
+          ))
+          .go();
+
   /// The tombstone for a row, when this device deleted it.
   ///
   /// Carries the clock the delete was made at, which is what decides whether a
@@ -307,9 +379,20 @@ final class SyncJournal {
         (db.update(db.syncTombstones)..where(
               (t) =>
                   t.body.isNotNull() &
+                  _isTombstone(t) &
                   t.deletedAt.isSmallerOrEqualValue(cutoff),
             ))
             .write(const SyncTombstonesCompanion(body: Value(null)));
+
+    // What a missing parent keeps out of its table goes at the same age: the
+    // parent was deleted, and past the window nobody can put it back.
+    final unresolved =
+        (db.delete(db.syncTombstones)..where(
+              (t) =>
+                  _isTombstone(t).not() &
+                  t.deletedAt.isSmallerOrEqualValue(cutoff),
+            ))
+            .go();
 
     // Bodies older builds kept in the outbox, which nothing reads; see
     // [_write]. Their copy of a deleted row would otherwise outlive the trash
@@ -320,7 +403,7 @@ final class SyncJournal {
               ..where((t) => t.beforeImage.isNotNull()))
             .write(const PendingOperationsCompanion(beforeImage: Value(null)));
 
-    return (await Future.wait([purged, cleared])).first;
+    return (await Future.wait([purged, cleared, unresolved])).first;
   }
 
   /// Puts a deleted row back.
@@ -349,28 +432,327 @@ final class SyncJournal {
     final body = tombstone?.body;
     if (body == null || body.isEmpty) return false;
 
+    // Back already, since the entry was shown. There is nothing to restore,
+    // and the deleted copy must not go over what brought it back.
+    if (await SyncRowWriter.exists(db, entityType, entityId)) {
+      await dropTombstone(entityType: entityType, entityId: entityId);
+
+      return true;
+    }
+
     final row = jsonDecode(body) as Map<String, dynamic>;
 
     return db.transaction(() async {
+      // Its jump host or parent group may be gone as well, which is no reason
+      // not to bring the row back.
+      await db.customStatement('PRAGMA defer_foreign_keys = ON;');
+
       final result = await upsert(
         entityType: entityType,
         entityId: entityId,
         write: () => SyncRowWriter.write(db, entityType, row),
       );
+      await clearDanglingSelfReferences();
 
       // The row could not be written because something it points at is gone
       // as well -- its workspace, or the host a port forward belonged to.
       // Leaving the tombstone alone is right: nothing was restored, and the
       // entry has to stay offerable once the thing it needs comes back.
+      if (result.written) await writeUnresolved();
+
       return result.written;
     });
   }
 
   /// Empties the trash now, at the user's request.
   Future<int> emptyTrash() =>
-      (db.update(db.syncTombstones)..where((t) => t.body.isNotNull())).write(
-        const SyncTombstonesCompanion(body: Value(null)),
+      (db.update(db.syncTombstones)
+            ..where((t) => t.body.isNotNull() & _isTombstone(t)))
+          .write(const SyncTombstonesCompanion(body: Value(null)));
+
+  // -- Rows this device cannot show in full ---------------------------------
+  //
+  // A row's last write is one thing, what fits in this database another. A
+  // host can name an identity that is on a later page, or that another device
+  // has deleted; a port forward can belong to a host that is gone. The row is
+  // then shown without the reference, or not at all -- and what it said is
+  // kept here, so that every device that has seen the same writes shows the
+  // same rows whatever order they came in.
+  //
+  // Kept rather than turned into operations of this device's own. A delete or
+  // a cleared column sent on another device's behalf carries a new clock, and
+  // would overrule an edit of that row this device has not seen yet.
+  //
+  // ponytail: kept in `sync_tombstones` under a prefixed type rather than in
+  // a table of their own, which would cost a schema version. Give them one if
+  // they ever need a column that table does not have.
+
+  static const String _unresolvedPrefix = 'unresolved:';
+
+  static Expression<bool> _isTombstone($SyncTombstonesTable t) =>
+      t.entityType.like('$_unresolvedPrefix%').not();
+
+  /// Nullable references, by the codec's column name, and what they point at.
+  static const Map<String, Map<String, String>> optionalReferences = {
+    'host_groups': {'parentId': 'host_groups'},
+    'hosts': {
+      'identityId': 'identities',
+      'startupSnippetId': 'snippets',
+      'jumpHostId': 'hosts',
+    },
+    'runbook_steps': {'snippetId': 'snippets'},
+    'templates': {'onOpenRunbookId': 'runbooks'},
+    'template_panes': {
+      'startupSnippetId': 'snippets',
+      'startupRunbookId': 'runbooks',
+    },
+    'bookmarks': {'hostId': 'hosts', 'templateId': 'templates'},
+  };
+
+  /// What is kept for a row: all of it when the row is not in its table, or
+  /// only the references it is shown without.
+  Future<Map<String, dynamic>?> _unresolvedFor(
+    String entityType,
+    String entityId,
+  ) async {
+    final kept = await tombstoneFor(
+      entityType: '$_unresolvedPrefix$entityType',
+      entityId: entityId,
+    );
+    final body = kept?.body;
+
+    return body == null ? null : jsonDecode(body) as Map<String, dynamic>;
+  }
+
+  Future<void> _dropUnresolved(String entityType, String entityId) =>
+      dropTombstone(
+        entityType: '$_unresolvedPrefix$entityType',
+        entityId: entityId,
       );
+
+  /// Everything kept, as `{type: {id: body}}`. A snapshot carries it so a
+  /// device that starts from there knows the same writes.
+  Future<Map<String, Map<String, dynamic>>> unresolvedRows() async {
+    final rows = <String, Map<String, dynamic>>{};
+    final kept = await (db.select(
+      db.syncTombstones,
+    )..where((t) => _isTombstone(t).not() & t.body.isNotNull())).get();
+    for (final entry in kept) {
+      final type = entry.entityType.substring(_unresolvedPrefix.length);
+      (rows[type] ??= {})[entry.entityId] = jsonDecode(entry.body!);
+    }
+
+    return rows;
+  }
+
+  /// The row as its last write left it, or null when it was deleted or never
+  /// existed.
+  Future<Map<String, dynamic>?> currentRow(
+    String entityType,
+    String entityId,
+  ) async {
+    final row = await SyncRowCodec.read(db, entityType, entityId);
+    final kept = await _unresolvedFor(entityType, entityId);
+    if (row == null) return kept?['id'] == null ? null : kept;
+    if (kept == null) return row;
+
+    return {
+      ...row,
+      for (final column
+          in optionalReferences[entityType]?.keys ?? const <String>[])
+        if (row[column] == null && kept[column] != null) column: kept[column],
+    };
+  }
+
+  /// Keeps whatever of [row], the row's last write, its table does not show.
+  ///
+  /// Returns whether that changed what was kept.
+  Future<bool> settle(
+    String entityType,
+    String entityId,
+    Map<String, dynamic> row,
+  ) async {
+    final shown = await SyncRowCodec.read(db, entityType, entityId);
+    final missing = shown == null
+        ? row
+        : {
+            for (final column
+                in optionalReferences[entityType]?.keys ?? const <String>[])
+              if (row[column] != null && shown[column] == null)
+                column: row[column],
+          };
+
+    return _keepUnresolved(entityType, entityId, missing);
+  }
+
+  Future<bool> _keepUnresolved(
+    String entityType,
+    String entityId,
+    Map<String, dynamic> missing,
+  ) async {
+    final before = await _unresolvedFor(entityType, entityId);
+    if (missing.isEmpty) {
+      if (before == null) return false;
+      await _dropUnresolved(entityType, entityId);
+
+      return true;
+    }
+
+    final body = jsonEncode(missing);
+    if (before != null && jsonEncode(before) == body) return false;
+
+    await db
+        .into(db.syncTombstones)
+        .insert(
+          SyncTombstonesCompanion.insert(
+            entityType: '$_unresolvedPrefix$entityType',
+            entityId: entityId,
+            body: Value(body),
+            logicalClock: 0,
+            deletedAt: DateTime.now(),
+          ),
+          // The age stays: it says how long the parent has been gone.
+          onConflict: DoUpdate(
+            (_) => SyncTombstonesCompanion(body: Value(body)),
+          ),
+        );
+
+    return true;
+  }
+
+  /// Ids of every row of [entityType] this device holds, shown or not.
+  Future<Set<String>> heldIds(String entityType) async {
+    final shown = await db.customSelect('SELECT id FROM $entityType').get();
+
+    return {
+      for (final row in shown) row.read<String>('id'),
+      ...?(await unresolvedRows())[entityType]?.keys,
+    };
+  }
+
+  /// Deletes a row another device deleted, keeping what the rows it takes
+  /// along, or that pointed at it, last said.
+  Future<void> applyDelete(String entityType, String entityId) async {
+    final gone = [
+      (type: entityType, id: entityId),
+      ...await _cascadeTargets(entityType, entityId),
+    ];
+    final affected = <({String type, String id}), Map<String, dynamic>>{};
+    for (final row in gone) {
+      for (final target in [row, ...await _setNullTargets(row.type, row.id)]) {
+        final current = await currentRow(target.type, target.id);
+        if (current != null) affected[target] = current;
+      }
+    }
+
+    await SyncRowWriter.deleteRow(db, entityType, entityId);
+    // Its stored output goes with it, as when it is deleted here.
+    if (entityType == 'snippets') {
+      await db.runHistoryDao.clear(snippetId: entityId);
+    } else if (entityType == 'runbooks') {
+      await db.runHistoryDao.clear(runbookId: entityId);
+    }
+
+    await _dropUnresolved(entityType, entityId);
+    affected.remove(gone.first);
+    for (final MapEntry(key: target, value: row) in affected.entries) {
+      await settle(target.type, target.id, row);
+    }
+  }
+
+  /// Clears self-references whose target is not here, keeping what they were.
+  /// See [SyncRowWriter.clearDanglingSelfReferences]; returns how many.
+  Future<int> clearDanglingSelfReferences() async {
+    final dangling = <(String, String, Map<String, dynamic>)>[];
+    for (final (table, column) in const [
+      ('hosts', 'jump_host_id'),
+      ('host_groups', 'parent_id'),
+    ]) {
+      final rows = await db
+          .customSelect(
+            'SELECT id FROM $table WHERE $column IS NOT NULL '
+            'AND $column NOT IN (SELECT id FROM $table)',
+          )
+          .get();
+      for (final row in rows) {
+        final id = row.read<String>('id');
+        dangling.add((table, id, (await currentRow(table, id))!));
+      }
+    }
+    if (dangling.isEmpty) return 0;
+
+    await SyncRowWriter.clearDanglingSelfReferences(db);
+    for (final (table, id, row) in dangling) {
+      await settle(table, id, row);
+    }
+
+    return dangling.length;
+  }
+
+  /// Writes what was kept and fits now, and returns how many rows changed.
+  ///
+  /// Run once nothing more is on its way: at the end of a pull or a join.
+  Future<int> writeUnresolved() => db.transaction(() async {
+    var changed = 0;
+
+    // Again while it helps: a host can wait for a jump host that is itself
+    // waiting for its workspace.
+    for (var progress = true; progress;) {
+      progress = false;
+      final kept = await unresolvedRows();
+      if (kept.isEmpty) break;
+      await db.customStatement('PRAGMA defer_foreign_keys = ON;');
+
+      for (final type in SyncRowCodec.syncableTypes) {
+        for (final MapEntry(key: id, value: body)
+            in (kept[type] ?? const <String, dynamic>{}).entries) {
+          if (!await _fitsBetter(type, body as Map<String, dynamic>)) continue;
+
+          final row = await currentRow(type, id);
+          if (row == null) {
+            await _dropUnresolved(type, id);
+            continue;
+          }
+          try {
+            await SyncRowWriter.write(db, type, row);
+            // Kept from an operation nobody had tried to write yet, and
+            // malformed. See the same catch in the engine.
+            // ignore: avoid_catching_errors
+          } on TypeError {
+            await _dropUnresolved(type, id);
+            continue;
+          } on FormatException {
+            await _dropUnresolved(type, id);
+            continue;
+          }
+          if (await settle(type, id, row)) {
+            changed++;
+            progress = true;
+          }
+        }
+      }
+
+      await clearDanglingSelfReferences();
+    }
+
+    return changed;
+  });
+
+  /// Whether trying [body] again can come to anything: a row that is missing
+  /// altogether, or a reference whose target has arrived.
+  Future<bool> _fitsBetter(String entityType, Map<String, dynamic> body) async {
+    if (body['id'] != null) return true;
+
+    for (final MapEntry(key: column, value: target)
+        in (optionalReferences[entityType] ?? const {}).entries) {
+      final id = body[column];
+      if (id is String && await SyncRowWriter.exists(db, target, id)) {
+        return true;
+      }
+    }
+
+    return false;
+  }
 
   /// The clocks this device is working from, creating the row on first use.
   Future<SyncStateData> readState() async {
@@ -474,40 +856,81 @@ final class SyncJournal {
     return seeded;
   }
 
-  /// Forgets the versions this device stamped, so its rows are queued again.
+  /// Queues a row the account may not have, at the clock it already stands
+  /// at. A row that is gone goes out as the delete it was.
   ///
-  /// The repair for a device that was sealing operations with a key nobody
-  /// else holds. Everything it sent went into the log unreadable, so as far as
-  /// the account is concerned those rows were never sent at all -- but the
-  /// version rows say they were, and `seedUnversioned` skips exactly those.
+  /// For a device joining an account it has synced with before. Not at a new
+  /// clock: the content is as old as its version says, and must go on losing
+  /// to an edit made since that this device has not seen.
   ///
-  /// Only the rows this device last wrote. A row standing at another device's
-  /// clock came from an operation this device could read, which means it was
-  /// never part of the split, and dropping its version would make it lose to
-  /// any operation that mentions it, however old.
-  Future<int> forgetVersionsBy(String deviceId) => (db.delete(
-    db.syncEntityVersions,
-  )..where((t) => t.deviceId.equals(deviceId))).go();
+  /// Never a row at clock zero. That is what a vault reset leaves an identity
+  /// at after emptying it: a copy that is only waiting for the account's.
+  Future<void> offer({
+    required String entityType,
+    required String entityId,
+  }) async {
+    final version = await versionFor(
+      entityType: entityType,
+      entityId: entityId,
+    );
+    if (version == null ||
+        version.logicalClock == 0 ||
+        await pendingFor(entityType: entityType, entityId: entityId) != null) {
+      return;
+    }
 
-  /// How many rows stand at [logicalClock] as written by [deviceId].
-  ///
-  /// Used to count what a ground brought: the restore stamps every row it
-  /// wrote with the snapshot's clock and the device that wrote it, so this is
-  /// that set, without the importer having to count as it goes.
-  Future<int> countVersionsAt({
-    required int logicalClock,
+    final row = await currentRow(entityType, entityId);
+    await db
+        .into(db.pendingOperations)
+        .insert(
+          PendingOperationsCompanion.insert(
+            id: _newId(),
+            entityType: entityType,
+            entityId: entityId,
+            operation: row == null ? 'delete' : 'upsert',
+            payload: Value(row == null ? null : jsonEncode(row)),
+            logicalClock: version.logicalClock,
+            createdAt: DateTime.now(),
+          ),
+        );
+  }
+
+  /// Drops the queued operation the log turned out to have already.
+  Future<void> confirmSent({
+    required String entityType,
+    required String entityId,
+    required int clock,
     required String deviceId,
   }) async {
-    final rows =
-        await (db.select(db.syncEntityVersions)..where(
-              (t) =>
-                  t.logicalClock.equals(logicalClock) &
-                  t.deviceId.equals(deviceId),
-            ))
-            .get();
+    final pending = await pendingFor(
+      entityType: entityType,
+      entityId: entityId,
+    );
+    if (pending == null || pending.logicalClock != clock) return;
 
-    return rows.length;
+    final version = await versionFor(
+      entityType: entityType,
+      entityId: entityId,
+    );
+    if (version?.logicalClock == clock && version?.deviceId == deviceId) {
+      await discardPending(pending);
+    }
   }
+
+  /// Puts this device's name on the versions of everything queued.
+  ///
+  /// Operations go out under it, and the row here has to stand where they put
+  /// it on the other devices: a row offered again was last written by another
+  /// one, and a change made before signing in was recorded without a name.
+  Future<void> claimPending() => db.customUpdate(
+    'UPDATE sync_entity_versions SET device_id = ? WHERE EXISTS ('
+    'SELECT 1 FROM pending_operations p '
+    'WHERE p.entity_type = sync_entity_versions.entity_type '
+    'AND p.entity_id = sync_entity_versions.entity_id '
+    'AND p.logical_clock = sync_entity_versions.logical_clock)',
+    variables: [Variable.withString(deviceId)],
+    updates: {db.syncEntityVersions},
+  );
 
   /// How far this device has got through joining.
   Future<SyncJoinState> readJoinState() async =>
@@ -529,17 +952,19 @@ final class SyncJournal {
   /// one. The outbox was meant for the old account, and the cursors are
   /// positions in its log. The clock stays, because it only moves forward. So
   /// does the trash, which is the user's to empty.
+  ///
+  /// Only for another account. A device added to the same one again needs the
+  /// versions: they say which rows here are newer than the ones the ground
+  /// carries. Without them the ground went over every edit made since it was
+  /// written, and brought back what had been deleted.
   Future<void> forgetAccount() => db.transaction(() async {
     await db.delete(db.syncEntityVersions).go();
     await db.delete(db.pendingOperations).go();
-    await readState();
-    await (db.update(db.syncState)..where((t) => t.id.equals(1))).write(
-      SyncStateCompanion(
-        pulledThroughClock: const Value(0),
-        pulledThroughSeq: const Value(null),
-        joinState: Value(SyncJoinState.none.wireName),
-      ),
-    );
+    await (db.delete(
+      db.syncTombstones,
+    )..where((t) => _isTombstone(t).not())).go();
+    await rewindPull();
+    await writeJoinState(SyncJoinState.none);
   });
 
   /// Marks the log as pulled through [clock].
@@ -605,8 +1030,10 @@ final class SyncJournal {
 
   /// Sends the next pull back to the start of the log.
   ///
-  /// For a build that syncs a table the build before it did not: that one
-  /// stepped over the table's operations and moved its cursors past them.
+  /// For a join, which sets the cursors to where its ground was taken and
+  /// reads on from there. And for a build that syncs a table the build before
+  /// it did not: that one stepped over the table's operations and moved its
+  /// cursors past them.
   /// Replaying is safe -- everything else loses to the version rows it already
   /// wrote -- and a log pruned past the start answers with an expired cursor,
   /// which joins again from the ground.
