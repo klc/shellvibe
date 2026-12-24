@@ -1,4 +1,3 @@
-
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:material_ui/material_ui.dart';
@@ -11,6 +10,7 @@ import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:cryptography/cryptography.dart';
 import 'package:shellvibe/core/crypto/encryption_engine.dart';
 import 'package:shellvibe/shared/providers/database_providers.dart';
+import 'package:shellvibe/features/cloud_backup/presentation/notifiers/sync_notifier.dart';
 import 'package:shellvibe/features/vault/presentation/dialogs/vault_unlock_dialog.dart';
 import 'package:shellvibe/features/vault/presentation/notifiers/vault_notifier.dart';
 import 'package:shellvibe/app/widgets/shellvibe_ui.dart';
@@ -31,9 +31,10 @@ void main() {
 
   tearDown(() => db.close());
 
-  ProviderContainer createContainer() {
+  ProviderContainer createContainer({SyncNotifier? sync}) {
     return ProviderContainer(
       overrides: [
+        if (sync != null) syncProvider.overrideWith(() => sync),
         encryptionEngineProvider.overrideWithValue(fastEngine),
         appDatabaseProvider.overrideWithValue(db),
       ],
@@ -124,14 +125,17 @@ void main() {
     testWidgets('a forgotten password can be reset, once typed out', (
       tester,
     ) async {
-      final container = createContainer();
+      final sync = _CountingSync();
+      final container = createContainer(sync: sync);
       addTearDown(container.dispose);
+      container.listen(syncProvider, (_, _) {});
       final notifier = container.read(vaultProvider.notifier);
       await tester.runAsync(() => notifier.setup('CorrectPassword123'));
       await tester.runAsync(notifier.lock);
 
       await tester.pumpWidget(createWidgetUnderTest(container));
       await tester.pump();
+      expect(sync.builds, 1);
 
       await tester.tap(find.byKey(const Key('vault_reset_button')));
       await tester.pumpAndSettle();
@@ -149,13 +153,17 @@ void main() {
       await tester.runAsync(() => Future<void>.delayed(Duration.zero));
       await tester.pumpAndSettle();
 
+      // Sync read its keys before the reset forgot them.
+      expect(sync.builds, 2);
       expect(
         container.read(vaultProvider).value!.status,
         VaultStatus.unconfigured,
       );
     });
 
-    testWidgets('a lost key offers a retry and the reset, no password', (tester) async {
+    testWidgets('a lost key offers a retry and the reset, no password', (
+      tester,
+    ) async {
       // Encrypted rows, no key: the keychain lost it.
       await tester.runAsync(
         () => db.identitiesDao.insertIdentity(
@@ -243,4 +251,15 @@ void main() {
       );
     });
   });
+}
+
+/// Counts how often sync was read again from the start.
+class _CountingSync extends SyncNotifier {
+  int builds = 0;
+
+  @override
+  Future<SyncState> build() async {
+    builds++;
+    return const SyncState(blocker: SyncBlocker.disabled);
+  }
 }
