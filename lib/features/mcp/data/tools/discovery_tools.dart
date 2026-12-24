@@ -294,6 +294,7 @@ class RequestHostAccessTool with McpArgReaders implements McpToolHandler {
           workspaceId: ctx.workspaceId,
           reason: reason,
           candidates: candidates,
+          cancellation: ctx.cancellation,
         ),
       );
 

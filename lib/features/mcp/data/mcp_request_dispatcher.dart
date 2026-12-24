@@ -7,6 +7,7 @@ import '../../../core/mcp/mcp_protocol.dart';
 import '../../../core/mcp/mcp_tool_catalog.dart';
 import '../../../shared/providers/database_providers.dart';
 import '../domain/models/mcp_models.dart';
+import 'mcp_providers.dart';
 import 'repositories/mcp_repository_providers.dart';
 import 'tools/mcp_tool_handler.dart';
 import 'tools/mcp_tool_registry.dart';
@@ -59,6 +60,10 @@ class McpRequestDispatcher {
   /// so the user can tell which agent is asking.
   final Map<String, String> _agentNames = {};
 
+  /// Every `tools/call` being handled, with the connection it came through.
+  final Set<({String key, Object id, McpCancellation cancellation})> _calls =
+      {};
+
   McpRequestDispatcher({
     required this.registry,
     required this.lookupClient,
@@ -81,11 +86,50 @@ class McpRequestDispatcher {
   /// stops: no connection survives that, so nothing scoped to "this session"
   /// may answer for whatever connects after a restart.
   void endAllScopes() {
+    cancelCalls();
     final ended = _connectionScopes.values.toList();
     _connectionScopes.clear();
     _agentNames.clear();
     for (final scope in ended) {
       onScopeEnded?.call(scope);
+    }
+  }
+
+  /// Gives up every call being handled: none of them starts anything more.
+  void cancelCalls() => _cancelCalls((_, _) => true);
+
+  void _cancelCalls(bool Function(String key, Object id) matches) {
+    for (final call in _calls) {
+      if (matches(call.key, call.id)) call.cancellation.cancel();
+    }
+  }
+
+  /// Ends the connection [key]: its calls, its name and its scope.
+  void _endConnection(String key) {
+    _cancelCalls((callKey, _) => callKey == key);
+    _agentNames.remove(key);
+    final ended = _connectionScopes.remove(key);
+    if (ended != null) onScopeEnded?.call(ended);
+  }
+
+  /// A cancelled call, or a bridge saying it is about to exit.
+  ///
+  /// Ignored from a client without a connection id: its request ids are
+  /// indistinguishable from another window's, so this could end a call that
+  /// is not its own.
+  void handleNotification(
+    String clientId,
+    JsonRpcNotification notification,
+    String? connectionId,
+  ) {
+    if (connectionId == null) return;
+    final key = _key(clientId, connectionId);
+    switch (notification.method) {
+      case McpMethod.cancelled:
+        final id = notification.params['requestId'];
+        _cancelCalls((callKey, callId) => callKey == key && callId == id);
+      case McpMethod.disconnected:
+        _endConnection(key);
     }
   }
 
@@ -102,15 +146,10 @@ class McpRequestDispatcher {
       case McpMethod.initialize:
         // A new handshake means a new connection, so anything the previous
         // one scoped to "this session" must not carry over to it.
-        final ended = _connectionScopes[key];
+        _endConnection(key);
         _connectionScopes[key] = const Uuid().v4();
-        if (ended != null) onScopeEnded?.call(ended);
         final agentName = _agentName(request.params['clientInfo']);
-        if (agentName == null) {
-          _agentNames.remove(key);
-        } else {
-          _agentNames[key] = agentName;
-        }
+        if (agentName != null) _agentNames[key] = agentName;
         return McpInitializeResult(
           serverInfo: kMcpServerInfo,
           instructions: kMcpServerInstructions,
@@ -122,7 +161,22 @@ class McpRequestDispatcher {
         };
 
       case McpMethod.toolsCall:
-        return (await _callTool(clientId, connectionId, request)).toJson();
+        final call = (
+          key: key,
+          id: request.id,
+          cancellation: McpCancellation(),
+        );
+        _calls.add(call);
+        try {
+          return (await _callTool(
+            clientId,
+            connectionId,
+            request,
+            call.cancellation,
+          )).toJson();
+        } finally {
+          _calls.remove(call);
+        }
 
       default:
         throw McpDispatchException(
@@ -136,6 +190,7 @@ class McpRequestDispatcher {
     String clientId,
     String? connectionId,
     JsonRpcRequest request,
+    McpCancellation cancellation,
   ) async {
     final name = request.params['name'];
     if (name is! String || name.isEmpty) {
@@ -161,6 +216,9 @@ class McpRequestDispatcher {
           _camel('${entry.key}'): entry.value,
     };
 
+    // Before the wait below: a connection that ends meanwhile must not get a
+    // new scope through a call it left behind.
+    final connectionScopeId = connectionScopeFor(clientId, connectionId);
     final client = await lookupClient(clientId);
     if (client == null) {
       // The token authenticated a moment ago, so this means the client was
@@ -176,7 +234,8 @@ class McpRequestDispatcher {
       clientId: clientId,
       clientName: _agentNames[_key(clientId, connectionId)] ?? client.name,
       workspaceId: client.workspaceId,
-      connectionScopeId: connectionScopeFor(clientId, connectionId),
+      connectionScopeId: connectionScopeId,
+      cancellation: cancellation,
     );
 
     try {
@@ -256,6 +315,7 @@ McpRequestDispatcher mcpRequestDispatcher(Ref ref) {
   final dao = ref.watch(mcpDaoProvider);
   final approvals = ref.watch(mcpApprovalRepositoryProvider);
   final grants = ref.watch(mcpGrantRepositoryProvider);
+  final pool = ref.watch(mcpSessionPoolProvider);
 
   return McpRequestDispatcher(
     registry: registry,
@@ -265,8 +325,9 @@ McpRequestDispatcher mcpRequestDispatcher(Ref ref) {
       return (name: row.name, workspaceId: row.workspaceId);
     },
     onScopeEnded: (scope) {
+      unawaited(pool.closeForScope(scope));
       unawaited(approvals.revokeByConnectionScope(scope));
-      unawaited(grants.revokeByConnectionScope(scope));
+      grants.revokeByConnectionScope(scope);
     },
   );
 }

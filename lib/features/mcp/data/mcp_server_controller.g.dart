@@ -77,4 +77,4 @@ final class McpServerControllerProvider
 }
 
 String _$mcpServerControllerHash() =>
-    r'90ad7dd8c9a9554093197282e7f03afa9ff0acb7';
+    r'95be7c36f51e22c3b1ee1a8f90371cd0d95d2ba3';

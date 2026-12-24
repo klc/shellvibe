@@ -321,6 +321,13 @@ abstract final class McpMethod {
   static const String toolsList = 'tools/list';
   static const String toolsCall = 'tools/call';
   static const String ping = 'ping';
+
+  /// The client gave up on the request named by `requestId`.
+  static const String cancelled = 'notifications/cancelled';
+
+  /// Not part of MCP: sent by the `shellvibe-mcp` bridge itself as it exits,
+  /// so the app can end what that agent window left open.
+  static const String disconnected = 'notifications/shellvibe/disconnected';
 }
 
 Map<String, Object?> _asObject(Object? value) {

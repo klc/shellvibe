@@ -108,8 +108,12 @@ class _DemoPtyManager extends LocalPtyManager {
 class _FakeController extends McpServerController {
   _FakeController()
     : super(
-        transportFactory: ({required onRequest, required authenticate}) =>
-            throw UnimplementedError(),
+        transportFactory:
+            ({
+              required onRequest,
+              required onNotification,
+              required authenticate,
+            }) => throw UnimplementedError(),
         clients: McpClientRepository(_NoDao()),
         onRequest: (_, _, _) async => null,
         isVaultAvailable: () => true,

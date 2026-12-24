@@ -151,10 +151,10 @@ class RunCommandTool with McpArgReaders implements McpToolHandler {
       runAs: session.runAs,
     );
 
-    final decision = await policyEngine.evaluate(
+    final decision = (await policyEngine.evaluate(
       commandContext,
       workspaceId: ctx.workspaceId,
-    );
+    ));
 
     switch (decision.action) {
       case PolicyAction.deny:
@@ -205,6 +205,7 @@ class RunCommandTool with McpArgReaders implements McpToolHandler {
           category: decision.category,
           canRemember: policyEngine.canRemember(decision.category),
           description: description,
+          cancellation: ctx.cancellation,
         );
         final approval = await approvalCoordinator.requestCommandApproval(
           approvalRequest,
@@ -219,7 +220,11 @@ class RunCommandTool with McpArgReaders implements McpToolHandler {
             decision: AuditDecision.denied,
             category: decision.category,
           );
-          _notifyRefused(session, command, 'you declined it');
+          _notifyRefused(
+            session,
+            command,
+            ctx.isCancelled ? 'cancelled by the agent' : 'you declined it',
+          );
           throw McpToolException(
             McpErrorCode.policyDenied,
             'The user declined to approve this command.',
@@ -290,6 +295,7 @@ class RunCommandTool with McpArgReaders implements McpToolHandler {
         command,
         timeout: Duration(seconds: timeoutSeconds),
         expectedCwd: cwd,
+        isCancelled: () => ctx.isCancelled,
       );
       session.lastActivityAt = DateTime.now();
 
@@ -345,6 +351,9 @@ class RunCommandTool with McpArgReaders implements McpToolHandler {
 
       return result.toJson();
     } catch (_) {
+      if (ctx.isCancelled) {
+        _mirror(session)?.writeNotice(session.tabId!, 'cancelled');
+      }
       await _audit(
         ctx: ctx,
         session: session,
