@@ -93,11 +93,16 @@ class SshJumpHostDraft {
   final int? port;
   final SshJumpHostDraft? via;
 
+  /// What `ssh` would dial for this hop: [host] looked up in the same config,
+  /// with [username] and [port] over what it says. Set by the resolver.
+  final ResolvedSshConfig? target;
+
   const SshJumpHostDraft({
     this.username,
     required this.host,
     this.port,
     this.via,
+    this.target,
   });
 }
 

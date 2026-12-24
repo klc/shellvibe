@@ -35,6 +35,24 @@ void main() {
       expect(doc.warnings, isEmpty);
     });
 
+    test('a # inside a word is not a comment', () {
+      final doc = parser.parse(
+        'User foo#bar\n'
+        'IdentityFile ~/.ssh/key#1 # the first\n'
+        'IdentityFile "my key"#2\n'
+        r'IdentityFile a\ #b'
+        '\n'
+        'User x\t#tab\n',
+      );
+      expect(doc.directives.map((d) => d.args).toList(), [
+        ['foo#bar'],
+        ['~/.ssh/key#1'],
+        ['my key#2'],
+        ['a #b'],
+        ['x'],
+      ]);
+    });
+
     test('backslashes outside the OpenSSH escape set stay literal', () {
       final doc = parser.parse(r'IdentityFile C:\Users\me\.ssh\id_ed25519');
       expect(doc.directives.single.args, [r'C:\Users\me\.ssh\id_ed25519']);

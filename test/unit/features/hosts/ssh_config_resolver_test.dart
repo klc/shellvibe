@@ -17,10 +17,11 @@ class Harness {
       return files[path.replaceAll(r'\', '/')];
     },
     lister: (dir) async {
-      final prefix = dir == '.' ? '' : '$dir/';
+      final prefix = dir == '.' ? '' : '${dir.replaceAll(r'\', '/')}/';
       return files.keys
-          .where((p) => p.startsWith(prefix) && !p.substring(prefix.length).contains('/'))
-          .map((p) => p.substring(prefix.length))
+          .where((p) => p.startsWith(prefix))
+          .map((p) => p.substring(prefix.length).split('/').first)
+          .toSet()
           .toList()
         ..sort();
     },
@@ -183,6 +184,20 @@ void main() {
       expect(res.hosts.single.username, 'matched');
     });
 
+    test('Match host and originalhost ignore case; Match user and Host do '
+        'not', () async {
+      final res = await Harness().resolve(
+        'Host Web\n  HostName Web.Example.com\n  User Root\n'
+        'Match host web.EXAMPLE.com\n  Port 2200\n'
+        'Match originalhost wEB\n  IdentityFile /k\n'
+        'Match user root\n  IdentityFile /wrong\n'
+        'Host web\n  IdentityFile /other\n',
+      );
+      final host = res.hosts.firstWhere((h) => h.alias == 'Web');
+      expect(host.port, 2200);
+      expect(host.identityFiles, ['/k']);
+    });
+
     test('Match user and negation', () async {
       final res = await Harness().resolve(
         'Host web\n  User root\n'
@@ -288,6 +303,71 @@ void main() {
         'Host web\n  ProxyJump none\n  ProxyJump bastion\n',
       );
       expect(res.hosts.single.jumpHost, isNull);
+    });
+
+    test('of ProxyJump and ProxyCommand the first one wins, none '
+        'included', () async {
+      Future<SshJumpHostDraft?> jumpOf(String first, String later) async {
+        final res = await Harness().resolve(
+          'Host web\n  $first\nHost *\n  $later\n',
+        );
+        return res.hosts.single.jumpHost;
+      }
+
+      const command = 'ProxyCommand ssh -W %h:%p bastion';
+      expect(await jumpOf('ProxyJump none', command), isNull);
+      expect(await jumpOf('ProxyJump None', command), isNull);
+      expect((await jumpOf('ProxyJump j1', command))!.host, 'j1');
+      expect(await jumpOf('ProxyCommand none', 'ProxyJump bastion'), isNull);
+      expect(
+        await jumpOf('ProxyCommand nc %h %p', 'ProxyJump bastion'),
+        isNull,
+      );
+      expect((await jumpOf(command, 'ProxyJump j1'))!.host, 'bastion');
+    });
+
+    test('ProxyCommand none is not a command to warn about', () async {
+      final res = await Harness().resolve('Host web\n  ProxyCommand none\n');
+      expect(res.warnings, isEmpty);
+    });
+
+    test('ProxyJump accepts ssh:// URIs', () async {
+      final res = await Harness().resolve(
+        'Host web\n  ProxyJump ssh://first@a.corp,ssh://o%40ps@[::1]:2222/\n',
+      );
+      final jump = res.hosts.single.jumpHost!;
+      expect(jump.username, 'o@ps');
+      expect(jump.host, '::1');
+      expect(jump.port, 2222);
+      expect(jump.via!.username, 'first');
+      expect(jump.via!.host, 'a.corp');
+      expect(jump.via!.port, isNull);
+      expect(res.warnings, isEmpty);
+    });
+
+    test('a ProxyJump URI with a path or a bad escape is rejected', () async {
+      for (final uri in ['ssh://gw/etc', 'ssh://%zz@gw', 'ssh://']) {
+        final res = await Harness().resolve('Host web\n  ProxyJump $uri\n');
+        expect(res.hosts.single.jumpHost, isNull, reason: uri);
+        expect(res.warnings.single.message, contains('Unparsable ProxyJump'));
+      }
+    });
+
+    test('a jump host is resolved through the config, as ssh dials '
+        'it', () async {
+      final res = await Harness().resolve(
+        'Host web\n  ProxyJump ops@bastion:2201\n'
+        'Host db\n  ProxyJump gw.corp\n'
+        'Host bastion\n  HostName 203.0.113.5\n  User admin\n  Port 2200\n'
+        'Host *.corp\n  User corp\n  Port 2022\n',
+      );
+      String target(String alias) => res.hosts
+          .firstWhere((h) => h.alias == alias)
+          .jumpHost!
+          .target!
+          .address;
+      expect(target('web'), 'ops@203.0.113.5:2201');
+      expect(target('db'), 'corp@gw.corp:2022');
     });
 
     test('ProxyCommand ssh -W is approximated as a jump host', () async {
@@ -427,6 +507,49 @@ void main() {
       final res = await h.resolver.resolveFile('/home/user/.ssh/config');
       expect(res.warnings.any((w) => w.message.contains('cycle')), isTrue);
       expect(res.hosts.single.alias, 'a');
+    });
+
+    test('options after an Include are still the file\'s own', () async {
+      // OpenSSH restores the including file's Host/Match state after each
+      // included file, so what follows is global again.
+      final h = Harness();
+      h.files['/home/user/.ssh/a.conf'] = 'Host a1\n  HostName 1.1.1.1\n';
+      h.files['/home/user/.ssh/b.conf'] =
+          'Port 2222\nHost b1\n  HostName 2.2.2.2\n';
+      final res = await h.resolve(
+        'Include a.conf b.conf\n'
+        'User deploy\n'
+        'Host web\n  HostName 9.9.9.9\n',
+      );
+      for (final alias in ['a1', 'b1', 'web']) {
+        final host = res.hosts.firstWhere((x) => x.alias == alias);
+        expect(host.username, 'deploy', reason: alias);
+        expect(host.port, 2222, reason: alias);
+      }
+      expect(res.warnings, isEmpty);
+    });
+
+    test('Include with a glob in a directory name', () async {
+      final h = Harness();
+      h.files['/home/user/.ssh/multi/p2/config'] = 'Host two\n';
+      h.files['/home/user/.ssh/multi/p1/config'] = 'Host one\n';
+      h.files['/home/user/.ssh/multi/p3/other'] = 'Host three\n';
+      h.files['/home/user/.ssh/multi/.git/config'] = 'Host hidden\n';
+      h.files['/home/user/.ssh/multi/readme'] = 'Host file\n';
+      final res = await h.resolve('Include multi/*/config\n');
+      expect(res.hosts.map((x) => x.alias).toList(), ['one', 'two']);
+      // glob(3) returns what exists: p3 has no config, and that is no problem.
+      expect(res.warnings, isEmpty);
+    });
+
+    test('an Include wildcard skips hidden files, as glob(3) does', () async {
+      final h = Harness();
+      h.files['/home/user/.ssh/conf.d/a'] = 'Host shown\n';
+      h.files['/home/user/.ssh/conf.d/.a.swp'] = 'Host hidden\n';
+      final res = await h.resolve('Include conf.d/*\n');
+      expect(res.hosts.map((x) => x.alias).toList(), ['shown']);
+      final dotted = await h.resolve('Include conf.d/.a*\n');
+      expect(dotted.hosts.map((x) => x.alias).toList(), ['hidden']);
     });
 
     test('missing Include is an info warning, not an error', () async {
