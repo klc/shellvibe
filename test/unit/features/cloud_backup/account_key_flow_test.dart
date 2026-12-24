@@ -299,6 +299,77 @@ void main() {
     expect(await hosts(desktop), contains('phone-host'));
   });
 
+  test('a device opened offline syncs once the network is back', () async {
+    var container = await desktop.wake();
+    await switchSyncOn();
+    await (await backup(
+      container,
+    )).configure(passphrase: passphrase, recoveryCode: recoveryCode);
+    await joined(container);
+    await desktop.sleep();
+
+    server.offline = true;
+    container = await desktop.wake();
+    container.listen(syncProvider, (_, _) {});
+    final started = await container.read(syncProvider.future);
+    expect(started.blocker, isNull);
+    await desktop.db.addHost('added-offline');
+    await container.read(syncProvider.notifier).syncNow();
+    expect(server.operations, isEmpty);
+
+    server.offline = false;
+    await container.read(syncProvider.notifier).syncNow();
+    expect(server.operations, isNotEmpty);
+    expect(container.read(syncProvider).requireValue.error, isNull);
+  });
+
+  test(
+    'a device opened offline sends nothing once the account was reset',
+    () async {
+      var container = await desktop.wake();
+      await switchSyncOn();
+      await (await backup(
+        container,
+      )).configure(passphrase: passphrase, recoveryCode: recoveryCode);
+      await joined(container);
+      await desktop.sleep();
+
+      server.offline = true;
+      container = await desktop.wake();
+      container.listen(syncProvider, (_, _) {});
+      await container.read(syncProvider.future);
+      await desktop.db.addHost('added-offline');
+      await container.read(syncProvider.notifier).syncNow();
+
+      // Set up again from another device while this one was away.
+      await _publishKey(server, passphrase: passphrase);
+      server.offline = false;
+      await container.read(syncProvider.notifier).syncNow();
+
+      expect(
+        container.read(syncProvider).requireValue.blocker,
+        SyncBlocker.accountKeyMismatch,
+      );
+      expect(server.operations, isEmpty);
+    },
+  );
+
+  test('a device that was offline before it ever joined joins later', () async {
+    final container = await desktop.wake();
+    await setUpTheOldWay();
+    await switchSyncOn();
+    server.offline = true;
+    container.listen(syncProvider, (_, _) {});
+
+    final held = await container.read(syncProvider.future);
+    expect(held.error, isNotNull);
+
+    server.offline = false;
+    await container.read(syncProvider.notifier).syncNow();
+    await joined(container);
+    expect(server.head('sync'), isNotNull);
+  });
+
   test('a key from another account is turned away', () async {
     var container = await desktop.wake();
     await backup(container);

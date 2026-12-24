@@ -180,6 +180,10 @@ class SyncNotifier extends _$SyncNotifier {
   int _maxSizeBytes = 0;
   Timer? _debounce;
   Timer? _periodic;
+
+  /// Set while sync could not start because the server was out of reach, and
+  /// builds again when it fires. See [_heldByNetwork].
+  Timer? _restart;
   StreamSubscription<void>? _changes;
 
   /// One pass at a time. Two overlapping passes would push the same
@@ -327,7 +331,16 @@ class SyncNotifier extends _$SyncNotifier {
       // joining reads its sync key from its own keychain and would otherwise
       // never look at the account again. After the account's encryption is
       // reset it would go on pushing into the new log under the old key.
-      await accountKeys?.current();
+      //
+      // Out of reach says nothing about the key, so it is no reason not to
+      // start: the join reads the record again, and nothing is sent until it
+      // has. Let through, it left the provider in an error it never came
+      // back from, and a device opened offline did not sync until relaunch.
+      try {
+        await accountKeys?.current();
+      } on ApiFailure {
+        // Checked by the join.
+      }
 
       syncKey = await _resolveSyncKey(
         store,
@@ -355,6 +368,8 @@ class SyncNotifier extends _$SyncNotifier {
       return const SyncState(blocker: SyncBlocker.wrongPassphrase);
     } on VaultLockedException {
       return _heldByLockedVault();
+    } on ApiFailure {
+      return _heldByNetwork();
     }
 
     _deviceId = account.session!.deviceId;
@@ -641,6 +656,16 @@ class SyncNotifier extends _$SyncNotifier {
           lastPulled: result.applied,
         ),
       );
+    } on BackupEnvelopeException {
+      // The check `build` could not make offline: the account's record is not
+      // this device's key. Before anything was sent, as it is there.
+      if (!ref.mounted || !identical(join, _join)) return;
+      _stop();
+      state = const AsyncValue.data(
+        SyncState(blocker: SyncBlocker.accountKeyMismatch),
+      );
+
+      return;
     } on Object catch (e, stackTrace) {
       if (kDebugMode) {
         debugPrint('[Sync] join failed: $e');
@@ -668,6 +693,21 @@ class SyncNotifier extends _$SyncNotifier {
     ref.watch(vaultProvider);
 
     return const SyncState(blocker: SyncBlocker.vaultLocked);
+  }
+
+  /// Waits for the server when the account's snapshot has to be read before
+  /// sync can start and could not be: this device has not finished joining.
+  ///
+  /// Builds again on the poll interval, or as soon as something asks for a
+  /// pass -- the app coming back to the foreground, or the user.
+  SyncState _heldByNetwork() {
+    _stop();
+    _restart = Timer(pollInterval, ref.invalidateSelf);
+
+    return const SyncState(
+      blocker: null,
+      error: 'The server could not be reached. Sync starts once it can be.',
+    );
   }
 
   /// Picks up what a locked vault stopped: the join, if that is where it
@@ -754,7 +794,11 @@ class SyncNotifier extends _$SyncNotifier {
   /// backup.
   Future<void> syncNow({bool pullFirst = false}) {
     final engine = _engine;
-    if (engine == null) return Future.value();
+    if (engine == null) {
+      if (_restart != null) ref.invalidateSelf();
+
+      return Future.value();
+    }
     // A device that has not joined must not sync; try the join first.
     if (_join != null && !_joinStarted) return _startJoinOnce();
 
@@ -764,6 +808,9 @@ class SyncNotifier extends _$SyncNotifier {
       // is true again -- but `_stop()` has run, and the engine captured here
       // belongs to the build before: possibly another account's outbox.
       if (!ref.mounted || !identical(engine, _engine)) return;
+      // Queued behind a join that failed: nothing has checked the account's
+      // key yet, and the next pass starts with the join.
+      if (_join != null && !_joinStarted) return;
 
       _publish((s) => s.copyWith(running: true, clearError: true));
       _heldByVault = false;
@@ -929,6 +976,8 @@ class SyncNotifier extends _$SyncNotifier {
   /// Shuts sync down: nothing scheduled, nothing to run.
   void _stop() {
     _stopTimers();
+    _restart?.cancel();
+    _restart = null;
 
     _engine = null;
     _join = null;
