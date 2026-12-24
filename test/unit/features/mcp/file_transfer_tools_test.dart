@@ -717,14 +717,20 @@ void main() {
       final local = p.join(localDir, 'a.sh');
       final remote = p.join(remoteDir, 'a.sh');
       File(remote).writeAsBytesSync(content);
-      for (final octal in ['600', '755']) {
+      // A read-only file still gets replaced, writable by its owner.
+      for (final (octal, after) in [
+        ('600', '600'),
+        ('755', '755'),
+        ('444', '644'),
+      ]) {
         File(local).writeAsStringSync('old');
         Process.runSync('chmod', [octal, local]);
 
         final future = run(false, local, remote, overwrite: true);
         await answerNext(approve: true);
         await future;
-        expect(mode(local).toRadixString(8), octal);
+        expect(mode(local).toRadixString(8), after);
+        expect(File(local).readAsBytesSync(), content);
       }
     });
 

@@ -556,9 +556,12 @@ class FileTransferTool with McpArgReaders implements McpToolHandler {
   static Future<void> _restrictMode(File temp, _TransferPlan plan) async {
     if (Platform.isWindows) return;
     final current = (await temp.stat()).mode & 0x1FF;
-    final wanted = plan.replacesExisting
-        ? (await File(plan.localPath).stat()).mode & 0x1FF
-        : (current & (plan.remoteMode ?? current)) | 0x180; // u+rw
+    // u+rw either way, or the download itself could not be written.
+    final wanted =
+        0x180 |
+        (plan.replacesExisting
+            ? (await File(plan.localPath).stat()).mode & 0x1FF
+            : current & (plan.remoteMode ?? current));
     if (wanted == current) return;
     final result = await Process.run('chmod', [
       wanted.toRadixString(8),
