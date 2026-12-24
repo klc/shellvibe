@@ -162,6 +162,14 @@ class SyncNotifier extends _$SyncNotifier {
   /// those rows have left.
   bool _reKeyed = false;
 
+  /// Operations turned up that this device's key does not open, and the
+  /// account's key has not been read to compare since.
+  bool _keyInDoubt = false;
+
+  /// How many the join came across. The pass after it reports them: what the
+  /// join read, that pass is not offered again.
+  int _unreadableInJoin = 0;
+
   /// This build already answered an expired cursor by joining again.
   ///
   /// Once: a ground older than the log's retention expires the cursor again
@@ -180,6 +188,10 @@ class SyncNotifier extends _$SyncNotifier {
   int _maxSizeBytes = 0;
   Timer? _debounce;
   Timer? _periodic;
+
+  /// Set while sync could not start because the server was out of reach, and
+  /// builds again when it fires. See [_heldByNetwork].
+  Timer? _restart;
   StreamSubscription<void>? _changes;
 
   /// One pass at a time. Two overlapping passes would push the same
@@ -327,7 +339,16 @@ class SyncNotifier extends _$SyncNotifier {
       // joining reads its sync key from its own keychain and would otherwise
       // never look at the account again. After the account's encryption is
       // reset it would go on pushing into the new log under the old key.
-      await accountKeys?.current();
+      //
+      // Out of reach says nothing about the key, so it is no reason not to
+      // start: the join reads the record again, and nothing is sent until it
+      // has. Let through, it left the provider in an error it never came
+      // back from, and a device opened offline did not sync until relaunch.
+      try {
+        await accountKeys?.current();
+      } on ApiFailure {
+        // Checked by the join.
+      }
 
       syncKey = await _resolveSyncKey(
         store,
@@ -355,6 +376,8 @@ class SyncNotifier extends _$SyncNotifier {
       return const SyncState(blocker: SyncBlocker.wrongPassphrase);
     } on VaultLockedException {
       return _heldByLockedVault();
+    } on ApiFailure {
+      return _heldByNetwork();
     }
 
     _deviceId = account.session!.deviceId;
@@ -424,8 +447,9 @@ class SyncNotifier extends _$SyncNotifier {
   ///
   /// The ground is only read while this device has not finished joining.
   /// After that the log itself reports the problem, through
-  /// [SyncResult.unreadable], and re-downloading a snapshot on every start to
-  /// re-confirm a key that has no way to change is a request nobody needs.
+  /// [SyncResult.unreadable], and that is when it is read again; see
+  /// [_holdsAnotherKey]. Downloading a snapshot on every start to re-confirm a
+  /// key that rarely changes is a request nobody needs.
   Future<Uint8List> _resolveSyncKey(
     CloudBackupStore store,
     SyncSnapshotService ground,
@@ -468,12 +492,11 @@ class SyncNotifier extends _$SyncNotifier {
         // back believing it had nothing left to send.
         //
         // Its rows went into the log sealed with a key nobody could open, so
-        // as far as the account is concerned they were never sent -- but the
-        // version rows say they were, and the seed step skips exactly those.
-        // Dropping them puts every row this device last wrote back in the
-        // queue, under the account's key this time, and the join ends by
-        // rewriting the ground because it seeded something.
-        await journal.forgetVersionsBy(journal.deviceId);
+        // as far as the account is concerned they were never sent. The join
+        // finds that out: it queues every row the ground does not have and
+        // takes back only those it can read in the log. It reads the log
+        // from the ground on, too: what the other devices sent under the
+        // account's key was unreadable here, and the cursor is past it.
         await journal.writeJoinState(SyncJoinState.none);
 
         _joinStarted = false;
@@ -519,12 +542,13 @@ class SyncNotifier extends _$SyncNotifier {
 
   /// Forgets this device's place in the account's sync, keeping the account.
   ///
-  /// For a device whose cloud backup setup is removed. Its versions, cursors
-  /// and outbox describe a log it is no longer part of -- and after the
-  /// account's encryption is reset, a log that no longer exists. Left in
-  /// place, the device would call itself joined the next time it is added:
-  /// it would never send its rows or start from the new snapshot. Cleared,
-  /// adding it again runs the join, which merges and never replaces.
+  /// For a device whose cloud backup setup is removed. Still calling itself
+  /// joined, it would never send its rows or start from the new snapshot the
+  /// next time it is added -- and after the account's encryption is reset,
+  /// the log it holds a place in no longer exists. Adding it again runs the
+  /// join instead, which starts from the snapshot and keeps whichever of the
+  /// two copies of a row is newer. The versions that say so stay, and so
+  /// does what was never sent.
   Future<void> leaveAccount() async {
     final db = ref.read(appDatabaseProvider);
     final journal = db.syncJournal ?? SyncJournal(db: db, deviceId: 'local');
@@ -533,10 +557,9 @@ class SyncNotifier extends _$SyncNotifier {
       vaultKey: ref.read(vaultKeyServiceProvider).getDek,
     );
 
-    // Behind any pass still running, which would otherwise move a cursor
-    // this is resetting.
+    // Behind any pass still running, which is still sealing with the key.
     await _serial(() async {
-      await journal.forgetAccount();
+      await journal.writeJoinState(SyncJoinState.none);
       await store.forgetSyncKey();
     });
 
@@ -621,10 +644,17 @@ class SyncNotifier extends _$SyncNotifier {
             '[Sync] join refused: ${result.problem} ${result.message}',
           );
         }
+        if (result.problem == SyncJoinProblem.otherSyncKey) {
+          // Reading the ground again is where this device takes its key.
+          ref.invalidateSelf();
+
+          return;
+        }
         _publish((s) => s.copyWith(error: result.message));
 
         return;
       }
+      _unreadableInJoin = result.unreadable;
 
       if (kDebugMode) {
         debugPrint(
@@ -641,6 +671,16 @@ class SyncNotifier extends _$SyncNotifier {
           lastPulled: result.applied,
         ),
       );
+    } on BackupEnvelopeException {
+      // The check `build` could not make offline: the account's record is not
+      // this device's key. Before anything was sent, as it is there.
+      if (!ref.mounted || !identical(join, _join)) return;
+      _stop();
+      state = const AsyncValue.data(
+        SyncState(blocker: SyncBlocker.accountKeyMismatch),
+      );
+
+      return;
     } on Object catch (e, stackTrace) {
       if (kDebugMode) {
         debugPrint('[Sync] join failed: $e');
@@ -668,6 +708,21 @@ class SyncNotifier extends _$SyncNotifier {
     ref.watch(vaultProvider);
 
     return const SyncState(blocker: SyncBlocker.vaultLocked);
+  }
+
+  /// Waits for the server when the account's snapshot has to be read before
+  /// sync can start and could not be: this device has not finished joining.
+  ///
+  /// Builds again on the poll interval, or as soon as something asks for a
+  /// pass -- the app coming back to the foreground, or the user.
+  SyncState _heldByNetwork() {
+    _stop();
+    _restart = Timer(pollInterval, ref.invalidateSelf);
+
+    return const SyncState(
+      blocker: null,
+      error: 'The server could not be reached. Sync starts once it can be.',
+    );
   }
 
   /// Picks up what a locked vault stopped: the join, if that is where it
@@ -700,10 +755,24 @@ class SyncNotifier extends _$SyncNotifier {
     // categories it left out, so its copy of them is stale. A ground written
     // from it would start every new device with rows long deleted and
     // without the ones added since; another device keeps the ground fresh.
-    if (!(_engine?.scope.coversSyncGround ?? false)) return;
+    final writesGround = _engine?.scope.coversSyncGround ?? false;
 
     try {
       final accountKey = await _accountKeys?.current();
+
+      if (!writesGround) {
+        // All it can do is pass the one that is there on under the account
+        // key, which a device joining by code needs. See the same step below.
+        final secret = _passphrase;
+        if (accountKey != null && secret != null) {
+          await ground.resealOlderFormat(
+            secret: secret,
+            accountKey: accountKey,
+          );
+        }
+
+        return;
+      }
 
       if (force) {
         await ground.write(
@@ -754,7 +823,11 @@ class SyncNotifier extends _$SyncNotifier {
   /// backup.
   Future<void> syncNow({bool pullFirst = false}) {
     final engine = _engine;
-    if (engine == null) return Future.value();
+    if (engine == null) {
+      if (_restart != null) ref.invalidateSelf();
+
+      return Future.value();
+    }
     // A device that has not joined must not sync; try the join first.
     if (_join != null && !_joinStarted) return _startJoinOnce();
 
@@ -764,6 +837,9 @@ class SyncNotifier extends _$SyncNotifier {
       // is true again -- but `_stop()` has run, and the engine captured here
       // belongs to the build before: possibly another account's outbox.
       if (!ref.mounted || !identical(engine, _engine)) return;
+      // Queued behind a join that failed: nothing has checked the account's
+      // key yet, and the next pass starts with the join.
+      if (_join != null && !_joinStarted) return;
 
       _publish((s) => s.copyWith(running: true, clearError: true));
       _heldByVault = false;
@@ -775,6 +851,18 @@ class SyncNotifier extends _$SyncNotifier {
         final result = pullFirst
             ? await _pullThenPush(engine)
             : await engine.syncOnce();
+        final unreadable = result.unreadable + _unreadableInJoin;
+        _unreadableInJoin = 0;
+
+        _keyInDoubt |= unreadable > 0;
+        if (_keyInDoubt && await _holdsAnotherKey()) {
+          // Durable, like the rest of the repair: the build that follows may
+          // be the next launch's.
+          await engine.journal.writeJoinState(SyncJoinState.none);
+          ref.invalidateSelf();
+
+          return;
+        }
 
         if (result.pulled > 0) {
           // The operations wrote straight to the database, so every list
@@ -793,11 +881,11 @@ class SyncNotifier extends _$SyncNotifier {
             // counted and dropped: a device whose key does not match the
             // account's syncs forever without ever seeing anything, and this
             // number is the only place that shows.
-            error: result.unreadable > 0
-                ? '${result.unreadable} changes from your other devices could '
-                      'not be read on this device. Its sync key does not match '
-                      'the account. Reopen the app to take the account\'s key '
-                      'from the latest snapshot, or restore a backup here.'
+            error: unreadable > 0
+                ? '$unreadable changes from your other devices could not be '
+                      'read on this device: they were written with a sync key '
+                      'that is not the account\'s. Update ShellVibe on your '
+                      'other devices and open it there to send them again.'
                 : null,
           ),
         );
@@ -848,6 +936,27 @@ class SyncNotifier extends _$SyncNotifier {
         _publish((s) => s.copyWith(running: false, error: '$e'));
       }
     });
+  }
+
+  /// Whether the account's ground carries another sync key than this device
+  /// seals with.
+  ///
+  /// The one way two devices that had both finished joining under different
+  /// keys ever find out. Asked when the log turns up something unreadable,
+  /// and again on later passes until there is an answer.
+  Future<bool> _holdsAnotherKey() async {
+    try {
+      final found = await _ground!.readGround(
+        secret: _passphrase,
+        accountKey: await _accountKeys?.current(),
+      );
+      _keyInDoubt = false;
+      final carried = await found.ground?.syncKey?.extractBytes();
+
+      return carried != null && !listEquals(carried, _syncKey);
+    } on ApiFailure {
+      return false;
+    }
   }
 
   Future<({int clock, int? seq})> _cursorOf(SyncEngine engine) async {
@@ -929,6 +1038,8 @@ class SyncNotifier extends _$SyncNotifier {
   /// Shuts sync down: nothing scheduled, nothing to run.
   void _stop() {
     _stopTimers();
+    _restart?.cancel();
+    _restart = null;
 
     _engine = null;
     _join = null;
@@ -940,6 +1051,8 @@ class SyncNotifier extends _$SyncNotifier {
     _joinStarted = false;
     _heldByVault = false;
     _reKeyed = false;
+    _keyInDoubt = false;
+    _unreadableInJoin = 0;
     _rejoinedAfterExpiry = false;
   }
 

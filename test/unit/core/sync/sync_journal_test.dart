@@ -380,16 +380,12 @@ void main() {
     });
   });
 
-  group('re-keying', () {
-    test('this device\'s rows are queued again, the others are not', () async {
-      // The repair for a device that sealed its operations with a key nobody
-      // else held: the log never carried them, but the version rows say it
-      // did, and the seed step skips exactly those.
-      await writeHost('mine');
+  group('offering rows again', () {
+    test('goes out at the clock the row stands at, under this name', () async {
+      // Content as old as its version says has to go on losing to an edit
+      // made since that this device has not seen.
+      await writeHost('theirs');
       await journal.clearSent(await journal.pending());
-
-      // A row this device learned about from someone else, which was never
-      // part of the split.
       await journal.setVersion(
         entityType: 'hosts',
         entityId: 'theirs',
@@ -397,28 +393,51 @@ void main() {
         deviceId: 'device-b',
       );
 
-      final forgotten = await journal.forgetVersionsBy(journal.deviceId);
+      await journal.offer(entityType: 'hosts', entityId: 'theirs');
+      expect((await journal.pending()).single.logicalClock, 9);
 
-      expect(forgotten, 1);
-      expect(
-        await journal.versionFor(entityType: 'hosts', entityId: 'mine'),
-        isNull,
+      await journal.claimPending();
+      final version = await journal.versionFor(
+        entityType: 'hosts',
+        entityId: 'theirs',
       );
-      expect(
-        await journal.versionFor(entityType: 'hosts', entityId: 'theirs'),
-        isNotNull,
-        reason:
-            'A row standing at another device\'s clock would lose to any '
-            'operation that mentions it once its version is gone.',
+      expect(version!.logicalClock, 9);
+      expect(version.deviceId, journal.deviceId);
+    });
+
+    test('is taken back once the log turns out to have it', () async {
+      await writeHost('mine');
+      final sent = (await journal.pending()).single;
+      await journal.clearSent([sent]);
+      await journal.offer(entityType: 'hosts', entityId: 'mine');
+
+      Future<void> confirm(int clock) => journal.confirmSent(
+        entityType: 'hosts',
+        entityId: 'mine',
+        clock: clock,
+        deviceId: journal.deviceId,
+      );
+      await confirm(sent.logicalClock - 1);
+      expect(await journal.pending(), hasLength(1));
+      await confirm(sent.logicalClock);
+      expect(await journal.pending(), isEmpty);
+    });
+
+    test('never for a row at clock zero', () async {
+      // A vault reset empties the identities and leaves them there, waiting
+      // for the account's copy. Sent, they would empty every other device.
+      await writeHost('emptied');
+      await journal.clearSent(await journal.pending());
+      await journal.setVersion(
+        entityType: 'hosts',
+        entityId: 'emptied',
+        logicalClock: 0,
+        deviceId: journal.deviceId,
       );
 
-      // And the point of it: the row is offered to the seed step again. The
-      // default workspace comes with it -- it has never been versioned either.
-      expect(await journal.seedUnversioned(), 2);
-      expect(
-        (await journal.pending()).map((o) => '${o.entityType}/${o.entityId}'),
-        containsAll(['hosts/mine', 'workspaces/default']),
-      );
+      await journal.offer(entityType: 'hosts', entityId: 'emptied');
+
+      expect(await journal.pending(), isEmpty);
     });
   });
 

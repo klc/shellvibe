@@ -5,6 +5,7 @@ import '../../../core/sync/sync_engine.dart';
 import '../../../core/sync/sync_journal.dart';
 import '../../../features/vault/data/vault_key_service.dart';
 import '../../../shared/database/app_database.dart';
+import 'cloud_backup_service.dart';
 import 'sync_snapshot_service.dart';
 
 /// Why a join could not be completed.
@@ -28,6 +29,11 @@ enum SyncJoinProblem {
 
   /// The vault is locked, so identity secrets cannot be rewrapped.
   vaultLocked,
+
+  /// The account's snapshot carries another sync key than this device holds.
+  /// Not for the user to solve: the device takes the account's key and joins
+  /// again.
+  otherSyncKey,
 }
 
 /// Said wherever a device with only the account key meets an older ground.
@@ -54,6 +60,10 @@ final class SyncJoinResult {
   /// References cleared because their target is on neither side.
   final int repaired;
 
+  /// Operations in the log this device's sync key does not open. See
+  /// [SyncResult.unreadable].
+  final int unreadable;
+
   final SyncJoinProblem? problem;
   final String? message;
 
@@ -63,6 +73,7 @@ final class SyncJoinResult {
     this.pushed = 0,
     this.wroteFirstGround = false,
     this.repaired = 0,
+    this.unreadable = 0,
     this.problem,
     this.message,
   });
@@ -76,7 +87,8 @@ final class SyncJoinResult {
   }) : seeded = 0,
        pushed = 0,
        wroteFirstGround = false,
-       repaired = 0;
+       repaired = 0,
+       unreadable = 0;
 
   bool get succeeded => problem == null;
 }
@@ -84,11 +96,16 @@ final class SyncJoinResult {
 /// Brings a device into an account's automatic sync.
 ///
 /// The rule the whole thing rests on: **a joining device never replaces what
-/// it holds.** It merges the ground in, queues whatever the ground did not
-/// carry, sends that, and rewrites the ground. There is no step that empties a
-/// table, so which device switched sync on first does not decide whose data
-/// survives -- a phone with two hosts joining a desktop with sixty ends at
-/// sixty-two either way round.
+/// it holds** with something older. It merges the ground in, reads the log
+/// from there, sends whatever neither had, and rewrites the ground. There is
+/// no step that empties a table, so which device switched sync on first does
+/// not decide whose data survives -- a phone with two hosts joining a desktop
+/// with sixty ends at sixty-two either way round.
+///
+/// The log is read before anything is sent, and before the rows that never
+/// took part in sync get a clock. On a device that is joining again, the log
+/// is where its own last edits are, and those of the devices that carried on
+/// without it.
 ///
 /// The worst case is a duplicate row, when the same server was typed by hand
 /// on two devices and carries two ids. That is the trade: a visible duplicate
@@ -127,7 +144,6 @@ final class SyncJoinService {
       // The ground is already merged in and the rows are already queued. Only
       // the sending half is left.
       return _finish(
-        seeded: (await journal.pending()).length,
         applied: 0,
         repaired: 0,
         secret: secret,
@@ -137,6 +153,11 @@ final class SyncJoinService {
         syncKey: syncKey,
       );
     }
+
+    // The ground sets the cursor, wherever this device had got to before. What
+    // it already read in between loses to the versions it wrote; what it could
+    // not read, or has emptied since, is only there.
+    await journal.rewindPull();
 
     final found = await ground.readGround(
       secret: secret,
@@ -168,6 +189,18 @@ final class SyncJoinService {
       );
     }
 
+    // The key was settled when this device started, and another device may have
+    // written the account's first ground since -- this one's own attempt having
+    // failed, or lost the race. Carrying on with the old key would leave two
+    // devices that never read a word of each other's.
+    final carried = await found.ground?.syncKey?.extractBytes();
+    if (carried != null && !listEquals(carried, syncKey)) {
+      return const SyncJoinResult.failed(
+        problem: SyncJoinProblem.otherSyncKey,
+        message: 'Another device set this account up first. Joining it now.',
+      );
+    }
+
     if (found.ground == null) {
       // An empty account. This device writes the ground others will start
       // from, and there is nobody to send operations to yet.
@@ -181,14 +214,12 @@ final class SyncJoinService {
     }
 
     final int applied;
-    final int seeded;
     final int repaired;
 
     try {
       // One transaction, deliberately. A crash between merging the ground and
-      // queueing this device's rows leaves a device whose clocks say it has
-      // joined and whose outbox is empty -- and the rows it was supposed to
-      // contribute never go anywhere, silently.
+      // noting that it is merged would have the next start do it again, and
+      // one the other way round would leave it out.
       final outcome = await db.transaction(() async {
         final result = await ground.apply(
           db: db,
@@ -197,29 +228,12 @@ final class SyncJoinService {
           accountKey: accountKey,
         );
 
-        // What the ground brought, counted from the versions the restore
-        // stamped rather than from the importer, which does not count as it
-        // goes. Rows this device already held are in here too -- the ground
-        // overwrote them, so they now stand where it says.
-        final brought = result.syncClock == null
-            ? 0
-            : await journal.countVersionsAt(
-                logicalClock: result.syncClock!,
-                deviceId: found.ground!.deviceId,
-              );
-
-        final queued = await journal.seedUnversioned();
         await journal.writeJoinState(SyncJoinState.applied);
 
-        return (
-          applied: brought,
-          seeded: queued,
-          repaired: result.repairs.total,
-        );
+        return (applied: result.groundRows, repaired: result.repairs.total);
       });
 
       applied = outcome.applied;
-      seeded = outcome.seeded;
       repaired = outcome.repaired;
     } on VaultLockedException {
       // Identity secrets are rewrapped under this device's key as they land,
@@ -234,7 +248,6 @@ final class SyncJoinService {
 
     return _finish(
       applied: applied,
-      seeded: seeded,
       repaired: repaired,
       secret: secret,
       accountKey: accountKey,
@@ -244,10 +257,10 @@ final class SyncJoinService {
     );
   }
 
-  /// Sends what the join queued, then refreshes the ground.
+  /// Reads the log, sends what the account turns out not to have, then
+  /// refreshes the ground.
   Future<SyncJoinResult> _finish({
     required int applied,
-    required int seeded,
     required int repaired,
     String? secret,
     AccountKey? accountKey,
@@ -255,8 +268,29 @@ final class SyncJoinService {
     required int maxSizeBytes,
     required Uint8List syncKey,
   }) async {
+    var arrived = applied;
+    var unreadable = 0;
+    final int seeded;
     final int pushed;
     try {
+      try {
+        // All of it, however many pages. A row given a clock before the log
+        // is read to its end is ordered after edits this device has not seen,
+        // and overrules them.
+        final pulled = await engine.pull(maxPages: 1 << 30);
+        arrived += pulled.pulled;
+        unreadable = pulled.unreadable;
+      } on SyncCursorExpired {
+        // The ground is older than what the log still holds. There is nothing
+        // more to read; the first pass says so to the user.
+      }
+
+      seeded = await db.transaction(() async {
+        await journal.seedUnversioned();
+        await journal.claimPending();
+
+        return (await journal.pending()).length;
+      });
       pushed = await engine.push();
     } on VaultLockedException {
       // Identity secrets go out under the sync key, and reaching them takes
@@ -268,7 +302,7 @@ final class SyncJoinService {
             'Unlock the vault to finish joining sync. What the snapshot '
             'brought is already on this device; your own changes go out '
             'once it is unlocked.',
-        applied: applied,
+        applied: arrived,
       );
     }
 
@@ -299,10 +333,11 @@ final class SyncJoinService {
     await journal.writeJoinState(SyncJoinState.done);
 
     return SyncJoinResult(
-      applied: applied,
+      applied: arrived,
       seeded: seeded,
       pushed: pushed,
       repaired: repaired,
+      unreadable: unreadable,
     );
   }
 
@@ -313,6 +348,18 @@ final class SyncJoinService {
     required int maxSizeBytes,
     required Uint8List syncKey,
   }) async {
+    // Versions, but nothing queued: the rows are about to be in the ground
+    // every other device will start from, so sending them would tell nobody
+    // anything. The versions still matter -- a row standing at no clock loses
+    // to any operation that mentions it, however old.
+    //
+    // Before the ground is written, so that it carries them. Stamped after,
+    // the rows stood higher here than anywhere else, and the first edits made
+    // on another device lost to them on this one.
+    final stamped = await db.transaction(
+      () => journal.seedUnversioned(queue: false),
+    );
+
     final written = await ground.write(
       db: db,
       passphrase: secret,
@@ -320,7 +367,26 @@ final class SyncJoinService {
       deviceId: deviceId,
       maxSizeBytes: maxSizeBytes,
       syncKey: syncKey,
+      first: true,
     );
+
+    if (written.failure == CloudBackupFailure.conflict) {
+      // Another device got there first. Its ground is the account's, and this
+      // device joins it like any other -- under its key, if they differ.
+      final theirs = await ground.readGround(
+        secret: secret,
+        accountKey: accountKey,
+      );
+      if (theirs.problem != SyncGroundProblem.none) {
+        return join(
+          secret: secret,
+          accountKey: accountKey,
+          deviceId: deviceId,
+          maxSizeBytes: maxSizeBytes,
+          syncKey: syncKey,
+        );
+      }
+    }
 
     if (!written.succeeded) {
       return SyncJoinResult.failed(
@@ -329,16 +395,7 @@ final class SyncJoinService {
       );
     }
 
-    // Versions, but nothing queued: the rows are already in the ground every
-    // other device will start from, so sending them would tell nobody
-    // anything. The versions still matter -- a row standing at no clock loses
-    // to any operation that mentions it, however old.
-    final stamped = await db.transaction(() async {
-      final count = await journal.seedUnversioned(queue: false);
-      await journal.writeJoinState(SyncJoinState.done);
-
-      return count;
-    });
+    await journal.writeJoinState(SyncJoinState.done);
 
     return SyncJoinResult(seeded: stamped, wroteFirstGround: true);
   }

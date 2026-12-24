@@ -145,6 +145,11 @@ final class SyncSnapshotService {
   /// syncing to: a device that syncs only hosts still holds the rest, and a
   /// ground missing a category is one that no later snapshot or operation
   /// will fill in.
+  ///
+  /// [first] is for an account that has none. Another device writing its own
+  /// meanwhile comes back as a conflict rather than being written over: the
+  /// two devices would hold different sync keys, and the one written over
+  /// could never be read again.
   Future<CloudBackupUploadResult> write({
     required AppDatabase db,
     String? passphrase,
@@ -153,6 +158,7 @@ final class SyncSnapshotService {
     required int maxSizeBytes,
     required Uint8List syncKey,
     bool force = false,
+    bool first = false,
   }) async {
     final state = await db.syncJournal?.readState();
     final clock = state?.lastSeenClock ?? 0;
@@ -163,6 +169,7 @@ final class SyncSnapshotService {
       accountKey: accountKey,
       deviceId: deviceId,
       maxSizeBytes: maxSizeBytes,
+      expectedRevision: first ? 0 : null,
       force: force,
       scope: BackupScope.syncGround,
       syncKey: syncKey,
@@ -267,6 +274,58 @@ final class SyncSnapshotService {
     return written.succeeded;
   }
 
+  /// Seals the newest ground again under the account key, contents untouched.
+  ///
+  /// For a device that syncs only part of what a ground carries. It cannot
+  /// write one from its own rows -- its copy of what it leaves out is stale
+  /// -- but it can open the one that is there, and as the account's only
+  /// device it is the only one that can. Left as it was, no device joining
+  /// by code could ever start.
+  Future<void> resealOlderFormat({
+    required String secret,
+    required AccountKey accountKey,
+  }) async {
+    final revisions = await backups.revisions();
+    if (revisions.isEmpty ||
+        BackupEnvelope.opensWithAccountKey(revisions.first.schemaVersion)) {
+      return;
+    }
+
+    final newest = revisions.first;
+    final opened = await backups.canOpen(
+      revision: newest.revision,
+      secret: secret,
+    );
+    final dek = opened?.backupDek;
+    final syncKey = opened?.syncKey;
+    if (opened == null || dek == null || syncKey == null) return;
+
+    final envelope = await backups.sync.envelope.sealWithAccountKey(
+      payloadJson: opened.payloadJson,
+      dek: dek,
+      accountKey: accountKey.bytes,
+      keyRecord: accountKey.record,
+      syncKey: Uint8List.fromList(await syncKey.extractBytes()),
+    );
+    final digest = await Sha256().hash(utf8.encode(envelope));
+
+    // On top of the one it was made from: another device that wrote a newer
+    // one meanwhile is refused as a conflict, and its ground stands.
+    await backups.api.upload(
+      baseRevision: newest.revision,
+      uploadId: backups.newUploadId(),
+      // The device that wrote the rows, not this one. It breaks clock ties
+      // on them.
+      deviceId: newest.deviceId,
+      schemaVersion: BackupEnvelope.versionOf(envelope),
+      encryptionVersion: kEncryptionVersion,
+      ciphertext: envelope,
+      ciphertextSha256: digest.bytes
+          .map((b) => b.toRadixString(16).padLeft(2, '0'))
+          .join(),
+    );
+  }
+
   /// The newest revision that covers the whole sync scope.
   ///
   /// Walks back rather than trusting the head. Every revision this service
@@ -351,9 +410,11 @@ final class SyncSnapshotService {
 
   /// Applies [ground] to [db].
   ///
-  /// Merges: the importer upserts and never deletes, so the rows this device
-  /// already holds survive a ground that does not mention them. That is what
-  /// makes the order two devices switch sync on in stop mattering.
+  /// Merges: rows this device already holds survive a ground that does not
+  /// mention them, and so does an edit newer than the ground's. That is what
+  /// makes the order two devices switch sync on in stop mattering. A row goes
+  /// only when the ground records that it was deleted after its last change
+  /// here.
   Future<BackupImportResult> apply({
     required AppDatabase db,
     required SyncGround ground,
@@ -367,6 +428,7 @@ final class SyncSnapshotService {
       accountKey: accountKey,
       snapshotDeviceId: ground.deviceId,
       allowed: BackupScope.syncGround,
+      asGround: true,
     );
 
     // This device now stands on this ground, so staleness is measured from

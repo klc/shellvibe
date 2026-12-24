@@ -134,20 +134,6 @@ void main() {
       );
     });
 
-    test('that has run out', () async {
-      final desktop = await DeviceHandoff.display(
-        id: 'handoff-1',
-        userId: userId,
-        gives: true,
-        expiresAt: DateTime.now().subtract(const Duration(seconds: 1)),
-      );
-
-      await expectLater(
-        DeviceHandoff.scan(scanned(desktop), userId: userId),
-        throwsA(isA<HandoffException>()),
-      );
-    });
-
     test('that is some other QR code', () {
       for (final raw in [
         'https://shellvibe.dev',

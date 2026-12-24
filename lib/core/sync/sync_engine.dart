@@ -105,8 +105,8 @@ final class SyncEngine {
   /// Behind a locked vault [push] sends nothing, and [pull] stops at the first
   /// page that carries a secret, keeping the pages it already applied; both
   /// pick up where they stopped once the vault is unlocked. Sending the rest
-  /// would let a host arrive before the identity it uses, and the receiving
-  /// device would clear the reference for good.
+  /// would let a host arrive before the identity it uses, and a receiving
+  /// device on a build up to 1.16 would clear the reference for good.
   final Future<SecretKey> Function()? _vaultKey;
 
   /// Tables each category owns, for filtering in both directions.
@@ -146,22 +146,6 @@ final class SyncEngine {
   /// cannot open still gets stepped over -- a page of them at a time -- and
   /// a forged clock buys the server a page, not the log.
   static const int _unverifiedClockLead = SyncOperationsApi.defaultLimit;
-
-  /// Operations whose parent had not arrived yet, tried again after every
-  /// later page.
-  ///
-  /// A parent can come after its child: a workspace renamed before it was
-  /// sent is coalesced to a clock above the hosts created in it. With a page
-  /// boundary between the two, the host used to be skipped for good, because
-  /// the cursor had already moved past it.
-  // ponytail: in memory, so a restart before the parent arrives still drops
-  // the child. Durable parking needs a table of its own.
-  final List<_IncomingOperation> _waitingForParent = [];
-
-  /// How many [_waitingForParent] holds before the oldest are let go: a
-  /// parent that never comes -- deleted, or in a category this device does
-  /// not sync -- must not keep its children forever.
-  static const int _maxWaitingForParent = 1000;
 
   /// Whether this device syncs [entityType].
   ///
@@ -221,6 +205,11 @@ final class SyncEngine {
 
   /// Reads and applies everything after this device's cursor.
   ///
+  /// This device's own operations come back like any other and lose to the
+  /// row they wrote. That is not wasted: a device joining the account again
+  /// starts from a ground older than its last edits, and the log is where
+  /// they are.
+  ///
   /// Throws [SyncCursorExpired] when the log has been pruned past it.
   Future<SyncResult> pull({int maxPages = 20}) async {
     var pulled = 0;
@@ -270,6 +259,12 @@ final class SyncEngine {
 
       if (!batch.hasMore) break;
     }
+
+    // Now, not page by page. A row can come after one that names it -- a
+    // bastion added last, a workspace renamed before it was sent -- and
+    // while pages are still arriving that says nothing about whether it
+    // exists.
+    pulled += await journal.writeUnresolved();
 
     return SyncResult(
       pulled: pulled,
@@ -327,14 +322,11 @@ final class SyncEngine {
     var verifiedClock = 0;
 
     for (final operation in batch.operations) {
-      // This device's own operations come back on the next pull. Applying
-      // them would be harmless but pointless, and it would move rows that
-      // have changed since back to what they were when they were sent.
-      if (operation.deviceId == deviceId) continue;
-
       final incoming = await _open(operation, vaultKey);
       if (incoming == null) {
-        unreadable++;
+        // This device's own, from before it took the account's key, are not
+        // changes it is missing.
+        if (operation.deviceId != deviceId) unreadable++;
         continue;
       }
       if (incoming.sealed) {
@@ -367,51 +359,49 @@ final class SyncEngine {
 
     var applied = 0;
     var repaired = 0;
-    final stillWaiting = <_IncomingOperation>[];
 
     await db.transaction(() async {
       // Self-references cannot be checked while the rows are still arriving.
       await db.customStatement('PRAGMA defer_foreign_keys = ON;');
 
-      // This page first, then what earlier pages left waiting: their parent
-      // may have been in this one.
-      for (final incoming in [...decoded, ..._waitingForParent]) {
+      for (final incoming in decoded) {
+        final type = incoming.entityType;
+        final id = incoming.entityId;
+        final current = await journal.currentRow(type, id);
+
         // An unsealed operation only ever brings a row this device does not
         // have. Against one it holds -- versioned or not -- its contents are
         // whatever older copy the server chose to serve.
-        if (!incoming.sealed &&
-            await SyncRowWriter.exists(
-              db,
-              incoming.entityType,
-              incoming.entityId,
-            )) {
+        if (!incoming.sealed && current != null) {
           skipped++;
           continue;
         }
 
         if (await _loses(incoming)) {
-          skipped++;
+          await journal.confirmSent(
+            entityType: type,
+            entityId: id,
+            clock: incoming.logicalClock,
+            deviceId: incoming.deviceId,
+          );
+          if (incoming.deviceId != deviceId) skipped++;
           continue;
         }
 
         if (incoming.isDelete) {
-          await SyncRowWriter.deleteRow(
-            db,
-            incoming.entityType,
-            incoming.entityId,
-          );
+          await journal.applyDelete(type, id);
           await _recordVersion(incoming);
           applied++;
           continue;
         }
 
+        // A column the sender left out is one it does not know, and stands
+        // as it was. Filled in, what is kept of the row is the whole of it.
+        final row = {...?current, ...incoming.row!};
+
         final RowWriteResult result;
         try {
-          result = await SyncRowWriter.write(
-            db,
-            incoming.entityType,
-            incoming.row!,
-          );
+          result = await SyncRowWriter.write(db, type, row);
           // A row missing a required field, or holding one of the wrong
           // type, is data from elsewhere rather than a bug here. It fails
           // before anything is written; let through, it rolled the page back
@@ -425,18 +415,21 @@ final class SyncEngine {
           continue;
         }
 
+        // Written or not. A row whose parent is not here stands at this
+        // write all the same, and is written once the parent is.
+        await _recordVersion(incoming);
+        await journal.dropTombstone(entityType: type, entityId: id);
+        await journal.settle(type, id, row);
+
         if (result.written) {
-          await _recordVersion(incoming);
           applied++;
           repaired += result.clearedReferences.length;
         } else {
-          stillWaiting.add(incoming);
           skipped++;
         }
       }
 
-      final cleared = await SyncRowWriter.clearDanglingSelfReferences(db);
-      repaired += cleared.values.fold(0, (sum, n) => sum + n);
+      repaired += await journal.clearDanglingSelfReferences();
 
       // Inside the transaction, and only now. A cursor advanced before the
       // rows it accounts for are durable turns an interrupted sync into
@@ -456,19 +449,6 @@ final class SyncEngine {
         );
       }
     });
-
-    // After the commit, so a page that rolled back leaves the list as it
-    // was. One entry per row, the latest; the oldest go once it is full.
-    final byRow = <String, _IncomingOperation>{};
-    for (final o in stillWaiting) {
-      final key = '${o.entityType}/${o.entityId}';
-      final kept = byRow[key];
-      if (kept == null || o.compareTo(kept) > 0) byRow[key] = o;
-    }
-    final waiting = byRow.values;
-    _waitingForParent
-      ..clear()
-      ..addAll(waiting.skip(max(0, waiting.length - _maxWaitingForParent)));
 
     return SyncResult(
       pulled: applied,
@@ -510,16 +490,10 @@ final class SyncEngine {
 
   /// Whether [incoming] loses to what this device already holds.
   ///
-  /// Entity level last-writer-wins, ordered by `(clock, deviceId)`. The device
-  /// id breaks the tie so two devices that produced the same clock offline
-  /// still reach the same answer -- determinism is the only thing a merge rule
-  /// has to provide, and without the tie-break two devices that edited the
-  /// same row would each adopt the other's value and swap rather than
-  /// converge.
-  ///
   /// The comparison is against the version row, not the outbox. An operation
   /// that has been sent is cleared from the outbox, and a device that went by
   /// the outbox alone would then have nothing to defend its own row with.
+  /// See [SyncJournal.covers] for the order.
   Future<bool> _loses(_IncomingOperation incoming) async {
     final version = await journal.versionFor(
       entityType: incoming.entityType,
@@ -527,12 +501,13 @@ final class SyncEngine {
     );
 
     if (version != null) {
-      if (version.logicalClock > incoming.logicalClock) return true;
-      if (version.logicalClock == incoming.logicalClock) {
-        return version.deviceId.compareTo(incoming.deviceId) > 0;
-      }
-
-      return false;
+      return journal.covers(
+        entityType: incoming.entityType,
+        entityId: incoming.entityId,
+        clock: incoming.logicalClock,
+        deviceId: incoming.deviceId,
+        isDelete: incoming.isDelete,
+      );
     }
 
     // An upsert for a row this device deleted before versions were kept for
@@ -557,13 +532,23 @@ final class SyncEngine {
   ///
   /// Without this the next pull would compare against a version that predates
   /// what this device just wrote, and an older operation could overwrite it.
-  Future<void> _recordVersion(_IncomingOperation incoming) =>
-      journal.setVersion(
-        entityType: incoming.entityType,
-        entityId: incoming.entityId,
-        logicalClock: incoming.logicalClock,
-        deviceId: incoming.deviceId,
-      );
+  ///
+  /// A change of this device's still waiting to be sent has just lost to the
+  /// operation, here and everywhere it would go.
+  Future<void> _recordVersion(_IncomingOperation incoming) async {
+    final lost = await journal.pendingFor(
+      entityType: incoming.entityType,
+      entityId: incoming.entityId,
+    );
+    if (lost != null) await journal.discardPending(lost);
+
+    await journal.setVersion(
+      entityType: incoming.entityType,
+      entityId: incoming.entityId,
+      logicalClock: incoming.logicalClock,
+      deviceId: incoming.deviceId,
+    );
+  }
 
   /// Seals one outgoing operation.
   ///
@@ -772,7 +757,17 @@ final class SyncEngine {
     // after it: sync stuck for good on one bad operation.
     if (!operation.isDelete && row == null) return null;
 
+    // Not for a row that is held already, this device's own changes coming
+    // back above all: a secret nobody is going to write must not make the
+    // page wait for the vault.
     if (row != null &&
+        !await journal.covers(
+          entityType: entityType,
+          entityId: entityId,
+          clock: isSealed ? operation.logicalClock : 0,
+          deviceId: operation.deviceId,
+          isDelete: false,
+        ) &&
         !await _secretsToVaultKey(entityType, row, body['sk'], vaultKey)) {
       return null;
     }

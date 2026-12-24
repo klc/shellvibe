@@ -1,3 +1,4 @@
+import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shellvibe/core/sync/sync_journal.dart';
@@ -159,5 +160,72 @@ void main() {
       ),
       isTrue,
     );
+  });
+
+  test('a row that is back already is not offered, nor written over', () async {
+    // An edit from another device outranked the delete. The trash went on
+    // showing the row, and restoring it put the deleted copy over the edit.
+    await addHost('h1', label: 'deleted');
+    await db.hostsDao.deleteHost('h1');
+    await db
+        .into(db.hosts)
+        .insert(
+          HostsCompanion.insert(
+            id: 'h1',
+            workspaceId: 'default',
+            label: 'edited elsewhere',
+            hostname: 'h1.example.com',
+            createdAt: DateTime.now(),
+          ),
+        );
+
+    expect(await journal.trash(), isEmpty);
+    expect(
+      await journal.restoreFromTrash(entityType: 'hosts', entityId: 'h1'),
+      isTrue,
+    );
+    expect((await host('h1'))?.label, 'edited elsewhere');
+  });
+
+  test('a host comes back without the jump host deleted since', () async {
+    // The reference failed its foreign key, and so did the whole restore.
+    await addHost('bastion');
+    await db.hostsDao.insertHost(
+      HostsCompanion.insert(
+        id: 'h1',
+        workspaceId: 'default',
+        label: 'h1',
+        hostname: 'h1.example.com',
+        jumpHostId: const Value('bastion'),
+        createdAt: DateTime.now(),
+      ),
+    );
+    await db.hostsDao.deleteHost('h1');
+    await db.hostsDao.deleteHost('bastion');
+
+    expect(
+      await journal.restoreFromTrash(entityType: 'hosts', entityId: 'h1'),
+      isTrue,
+    );
+    expect((await host('h1'))?.jumpHostId, isNull);
+
+    // And with it, once that one is back as well.
+    await journal.restoreFromTrash(entityType: 'hosts', entityId: 'bastion');
+    expect((await host('h1'))?.jumpHostId, 'bastion');
+  });
+
+  test('emptying the trash leaves rows waiting for a parent alone', () async {
+    await journal.settle('port_forward_rules', 'p1', {
+      'id': 'p1',
+      'hostId': 'gone',
+    });
+
+    await journal.emptyTrash();
+    expect(await journal.trash(), isEmpty);
+    expect(await journal.currentRow('port_forward_rules', 'p1'), isNotNull);
+
+    // They go with the window in which the parent could have come back.
+    await journal.purgeTrash(retention: Duration.zero);
+    expect(await journal.currentRow('port_forward_rules', 'p1'), isNull);
   });
 }

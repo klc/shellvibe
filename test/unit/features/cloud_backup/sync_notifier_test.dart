@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:drift/native.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -561,6 +561,110 @@ void main() {
       await eventually(
         () => server.vaults['sync']!.last['device_id'] == 'device-a',
         reason: 'the ground was not rewritten after adopting the key',
+      );
+    });
+
+    /// Whether the newest ground opens under [syncKey].
+    Future<bool> groundCarries(Uint8List syncKey) async {
+      final opened = await BackupEnvelope(crypto: fastEncryptionEngine()).open(
+        envelopeJson: server.head('sync')!['ciphertext']! as String,
+        secret: passphrase,
+      );
+
+      return listEquals(await opened.syncKey!.extractBytes(), syncKey);
+    }
+
+    test('a device whose first ground failed takes the one written '
+        'since', () async {
+      // It kept the key it had minted and merged a ground sealed with
+      // another. From then on neither device read a word of the other's.
+      server.intercept = (r) =>
+          r.method == 'PUT' && r.url.path.endsWith('/sync/vault')
+          ? FakeSyncServer.error(500, 'internal_error', 'x')
+          : null;
+      final notifier = await started();
+      await eventually(() => current().error != null);
+      await addHost('mine');
+
+      server.intercept = null;
+      await seedGround(key(9));
+      await notifier.syncNow();
+      await eventually(
+        () => container.read(syncProvider).value?.lastJoin != null,
+      );
+      await notifier.syncNow();
+
+      expect(await store().readSyncKey(), base64.encode(key(9)));
+      await eventually(
+        () => server.vaults['sync']!.last['device_id'] == 'device-a',
+      );
+      expect(await groundCarries(key(9)), isTrue);
+      expect(
+        (await db.select(db.hosts).get()).map((h) => h.id),
+        containsAll(['mine', 'remote-host']),
+      );
+    });
+
+    test('a first ground is never written over another one', () async {
+      // The other device's lands between this one's look and its upload.
+      var done = false;
+      server.hold = (r) {
+        if (done ||
+            r.method != 'GET' ||
+            !r.url.path.endsWith('/sync/vault') ||
+            r.url.queryParameters['kind'] != 'sync') {
+          return null;
+        }
+        done = true;
+
+        return seedGround(key(9));
+      };
+
+      await started();
+      await eventually(
+        () => container.read(syncProvider).value?.lastJoin != null,
+      );
+
+      expect(await store().readSyncKey(), base64.encode(key(9)));
+      expect(await groundCarries(key(9)), isTrue);
+      expect(
+        (await db.select(db.hosts).get()).map((h) => h.id),
+        contains('remote-host'),
+      );
+    });
+
+    test('a device that finished joining under another key moves over once '
+        'the log shows it', () async {
+      final notifier = await started();
+      await joined(notifier);
+      await addHost('mine');
+      await notifier.syncNow();
+      final sentUnderTheOldKey = server.operations.length;
+      expect(sentUnderTheOldKey, greaterThan(0));
+
+      // The account's ground carries another key, and so does its log.
+      await seedGround(key(9));
+      server.operations.add({
+        'id': 'op-foreign',
+        'device_id': 'other-device',
+        'logical_clock': 1,
+        'entity_type': 'a' * 32,
+        'entity_id': 'b' * 32,
+        'operation': 'upsert',
+        'encrypted_payload': base64.encode(List<int>.filled(64, 7)),
+      });
+      await notifier.syncNow();
+      // Nobody could read what it sent before, so it goes out again.
+      await eventually(() {
+        container.read(syncProvider);
+
+        return server.operations.length > sentUnderTheOldKey + 1;
+      }, reason: 'its rows were not sent again under the account\'s key');
+
+      expect(await store().readSyncKey(), base64.encode(key(9)));
+      expect(
+        (await db.select(db.hosts).get()).map((h) => h.id),
+        containsAll(['mine', 'remote-host']),
       );
     });
 

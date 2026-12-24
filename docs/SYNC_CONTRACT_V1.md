@@ -112,6 +112,14 @@ Geri yüklemede her biri çözülüp bu cihazın vault DEK'i altında yeniden
 kalır. v1 yedeklerinde DEK olmadığı için bu adım atlanır ve sonuç
 `secretsRecovered: false` ile işaretlenir.
 
+### Zemindeki sürüm alanları
+
+Sync zemini ayrıca `sync_clock`, `sync_seq`, `sync_versions` (satır başına
+`[saat, cihaz]`; satırı olmayan bir sürüm silinmiş demektir) ve varsa
+`sync_unresolved` taşır: yazan cihazın eksik gösterdiği satırların son yazılan
+hâli, yani hedefi silinmiş bir bağ ya da host'u silinmiş bir port yönlendirme.
+Son alan 1.16'dan sonra eklendi, eski sürümler yok sayar.
+
 ## 6. Recovery kodu
 
 - 256 bit rastgele (`recoveryCodeBytes = 32`).
@@ -261,10 +269,11 @@ Sıfırlamadan sonra:
 - Anahtarı tutan cihaz bunu açılışta görür (kayıt artık onun anahtarına ait
   değildir): yedek ekranı uyarır, sync `accountKeyMismatch` ile durur ve eski
   anahtarla yeni günlüğe hiçbir şey yazmaz.
-- "Remove From This Device" kurulumu ve cihazın sync'teki yerini (sürümler,
-  imleçler, giden kuyruğu, sync anahtarı) birlikte unutur. Cihaz yeniden
-  eklendiğinde join baştan çalışır: yeni zemini birleştirir, kendi satırlarını
-  gönderir, hiçbir şeyi değiştirmez. Cihazdaki veri kaybolmaz.
+- "Remove From This Device" kurulumu, sync anahtarını ve cihazın sync'e katılmış
+  olduğunu unutur; satır sürümleri ve gönderilmemiş değişiklikler kalır. Cihaz
+  yeniden eklendiğinde join baştan çalışır: yeni zemini sürümlere göre
+  birleştirir (yeni olan kazanır), günlüğü zeminden itibaren okur, hesapta
+  olmayan satırlarını gönderir. Cihazdaki veri kaybolmaz.
 - Eski yedekler sunucudan silinmiştir; dosyaya alınmış kopyalar eski
   passphrase ile açılmaya devam eder.
 
@@ -279,7 +288,9 @@ Sıfırlamadan sonra:
   doğrulandı, ve hesabın sync zemini ya yok ya da v5. Zemin v4 kaldığı sürece
   geride kalan bir cihaz ona passphrase ile dönmek zorunda kalabilir.
 - Zaten sync'te olan ve anahtarı tutan cihaz, v4 zemini v5 olarak yeniden
-  yazar. Yalnızca anahtarı tutan (kodla katılmış) bir cihaz v4 zeminle
+  yazar. Kapsamı daraltılmış cihaz kendi satırlarından zemin yazamaz; passphrase
+  hâlâ elindeyse var olan zeminin içeriğine dokunmadan onu v5 olarak yeniden
+  mühürler. Yalnızca anahtarı tutan (kodla katılmış) bir cihaz v4 zeminle
   karşılaşırsa bekler ve bunu `groundNeedsUpdate` olarak söyler.
 - **Tek yönlüdür.** Kaydı olan hesaba `schema_version < 5` yükleme
   `422 envelope_version_retired` ile reddedilir. Eski build'ler v5'i okuyamaz.
@@ -334,6 +345,11 @@ Güvenlik özellikleri, `device_handoff_test.dart` ile sabitlenmiş:
 - Alan cihaz gelen anahtarı saklamadan önce hesabın anahtar kaydına karşı
   doğrular.
 - Veren cihaz anahtarı ancak vault açıkken okuyabilir.
+
+Süreyi cihazların saati değil sunucu tutar: 180 saniye dolunca posta kutusu
+`404 handoff_not_found` döner, gösteren cihaz da kendi ölçtüğü üç dakikadan
+sonra dinlemeyi bırakır. Koddaki `exp` yalnız 1.16 ve öncesi için yazılır; o
+sürümler onu yerel saatle karşılaştırır.
 
 Kodun dayanmadığı tek şey: fotoğrafının çekilip, **aynı hesaba giriş yapmış**
 biri tarafından, gerçek cihazdan önce kullanılması. Bu yüzden kısa ömürlü ve
