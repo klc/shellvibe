@@ -136,6 +136,30 @@ void main() {
     );
   });
 
+  test('Claude Code is found where CLAUDE_CONFIG_DIR puts it', () {
+    String? path(Map<String, String> env, {bool isWindows = false}) =>
+        mcpAgentConfigPath(
+          McpAgentApp.claudeCode,
+          environment: env,
+          isWindows: isWindows,
+          isMacOS: false,
+        );
+    const home = {'HOME': '/home/me'};
+    expect(path(home), '/home/me/.claude.json');
+    expect(path({...home, 'CLAUDE_CONFIG_DIR': ''}), '/home/me/.claude.json');
+    expect(
+      path({...home, 'CLAUDE_CONFIG_DIR': '/home/me/.claude-work'}),
+      '/home/me/.claude-work/.claude.json',
+    );
+    expect(
+      path({
+        'USERPROFILE': r'C:\Users\me',
+        'CLAUDE_CONFIG_DIR': r'D:\claude',
+      }, isWindows: true),
+      r'D:\claude\.claude.json',
+    );
+  });
+
   test('installing keeps the file private', () async {
     final dir = await Directory.systemTemp.createTemp('mcp_agent_config');
     addTearDown(() => dir.delete(recursive: true));

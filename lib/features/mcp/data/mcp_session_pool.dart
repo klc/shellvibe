@@ -63,6 +63,26 @@ class McpSession {
   bool get busy => shell.isBusy || activeTransfers > 0;
 }
 
+/// One [McpSessionPool.open] still on its way. In no list of sessions yet,
+/// so without this a close that arrives meanwhile would miss it.
+class _Opening {
+  final String clientId;
+  final String connectionScopeId;
+  McpConnection? connection;
+  bool cancelled = false;
+
+  _Opening(this.clientId, this.connectionScopeId);
+
+  void throwIfCancelled() {
+    if (cancelled) throw closed;
+  }
+
+  static const closed = McpToolException(
+    McpErrorCode.sessionNotFound,
+    'The session was closed while it was being opened.',
+  );
+}
+
 /// Owns every open MCP shell session across every connected client.
 ///
 /// `SSHSessionManager` is single-client: [SSHSessionManager.connect] calls
@@ -75,7 +95,7 @@ class McpSession {
 /// the same host are always independent TCP connections.
 class McpSessionPool {
   final McpHostConnector connector;
-  final int maxSessionsPerClient;
+  final int maxSessionsPerConnection;
 
   /// The "Limits" knobs from Settings. Mutable because they are user
   /// settings on a pool that lives as long as the app: `McpSettingsNotifier`
@@ -93,6 +113,7 @@ class McpSessionPool {
   final McpSessionMirror mirror;
 
   final Map<String, McpSession> _sessions = {};
+  final Set<_Opening> _openings = {};
   final Map<String, StreamSubscription<Object?>> _clientChangeSubs = {};
   Timer? _idleSweepTimer;
   bool _disposed = false;
@@ -100,7 +121,7 @@ class McpSessionPool {
   McpSessionPool({
     required this.connector,
     this.mirror = const NullMcpSessionMirror(),
-    this.maxSessionsPerClient = 10,
+    this.maxSessionsPerConnection = 10,
     this.idleTimeout = const Duration(minutes: 30),
     this.outputCapBytes = 100 * 1024,
     this.defaultCommandTimeout = const Duration(seconds: 60),
@@ -117,9 +138,15 @@ class McpSessionPool {
   /// Opens a new PTY-less shell session on [host] for [clientId].
   ///
   /// Throws [McpToolException] with [McpErrorCode.sessionLimitReached] once
-  /// [clientId] already holds [maxSessionsPerClient] sessions — a cap meant
-  /// to stop a looping agent from drowning a host in connections, not a
-  /// per-host limit.
+  /// this connection of [clientId] already holds [maxSessionsPerConnection]
+  /// sessions, those still opening included — a cap meant to stop a looping
+  /// agent from drowning a host in connections, not a per-host limit. Counted
+  /// per connection because every agent window shares one client, and one
+  /// window can neither see nor close what another left open.
+  ///
+  /// A close that covers this session ([closeAll], [closeForClient],
+  /// [closeForScope]) also covers it while it is opening: this then throws
+  /// [McpErrorCode.sessionNotFound] and leaves nothing behind.
   Future<McpSession> open({
     required String clientId,
     required String connectionScopeId,
@@ -128,15 +155,44 @@ class McpSessionPool {
     required HostModel host,
     String? runAs,
   }) async {
-    if (sessionsForClient(clientId).length >= maxSessionsPerClient) {
+    if (_disposed) throw _Opening.closed;
+    final held =
+        sessionsForClient(
+          clientId,
+          connectionScopeId: connectionScopeId,
+        ).length +
+        _openings
+            .where(
+              (o) =>
+                  o.clientId == clientId &&
+                  o.connectionScopeId == connectionScopeId,
+            )
+            .length;
+    if (held >= maxSessionsPerConnection) {
       throw McpToolException(
         McpErrorCode.sessionLimitReached,
-        'Client "$clientId" already holds the maximum of '
-        '$maxSessionsPerClient concurrent MCP sessions.',
+        'This agent already holds the maximum of $maxSessionsPerConnection '
+        'concurrent MCP sessions. Close one with close_session first.',
       );
     }
+    final opening = _Opening(clientId, connectionScopeId);
+    _openings.add(opening);
+    try {
+      return await _open(opening, clientName, mode, host, runAs);
+    } finally {
+      _openings.remove(opening);
+    }
+  }
 
+  Future<McpSession> _open(
+    _Opening opening,
+    String clientName,
+    String mode,
+    HostModel host,
+    String? runAs,
+  ) async {
     final connection = await connector.connect(host);
+    opening.connection = connection;
 
     // Opens a fresh PTY-less `/bin/sh` over the same still-authenticated SSH
     // client. Used both for the initial channel and as [PersistentShellSession]'s
@@ -154,16 +210,21 @@ class McpSessionPool {
 
     PersistentShellSession? shell;
     try {
+      opening.throwIfCancelled();
       final channel = await openPtylessShell();
       shell = PersistentShellSession(
         channel: channel,
         reopen: openPtylessShell,
         outputCapBytes: outputCapBytes,
       );
+      opening.throwIfCancelled();
       await shell.initialize();
+      opening.throwIfCancelled();
     } catch (e) {
       await shell?.close();
       await connection.close();
+      // Closing the connection is what made it fail.
+      if (opening.cancelled) throw _Opening.closed;
       // A refused `sudo -n` ends the channel before the shell ever answers,
       // which reads as an unresponsive shell unless said here.
       if (runAs != null &&
@@ -184,8 +245,8 @@ class McpSessionPool {
     final session = McpSession(
       sessionId: sessionId,
       hostId: host.id,
-      clientId: clientId,
-      connectionScopeId: connectionScopeId,
+      clientId: opening.clientId,
+      connectionScopeId: opening.connectionScopeId,
       hostLabel: host.label,
       runAs: runAs,
       connection: connection,
@@ -220,6 +281,11 @@ class McpSessionPool {
         onUserClosed: () => close(sessionId),
       );
     } catch (_) {}
+    if (!_sessions.containsKey(sessionId)) {
+      // Closed while its tab came up: that close had no tab to take down.
+      await _closeSurface(session, 'session closed');
+      throw _Opening.closed;
+    }
 
     return session;
   }
@@ -272,28 +338,46 @@ class McpSessionPool {
     await session.connection.close();
   }
 
-  Future<void> closeForClient(String clientId) async {
-    for (final id in sessionsForClient(
-      clientId,
-    ).map((s) => s.sessionId).toList()) {
-      await close(id);
-    }
-  }
+  Future<void> closeForClient(String clientId) =>
+      _closeWhere((client, _) => client == clientId);
+
+  /// Closes what one agent connection holds, once that connection is over:
+  /// nothing else can reach its sessions.
+  Future<void> closeForScope(String connectionScopeId) =>
+      _closeWhere((_, scope) => scope == connectionScopeId);
 
   /// Closes every open session, for every client. Called by both the vault
   /// lock path and the panic button — neither can afford to leave a session
-  /// behind, so this never partially applies: a failure to close one session
-  /// does not stop the rest from being attempted.
-  Future<void> closeAll() async {
-    for (final id in _sessions.keys.toList()) {
+  /// behind, so this never partially applies: one that fails to close, or
+  /// hangs, does not stop the rest, and one still opening is cut off.
+  Future<void> closeAll() => _closeWhere((_, _) => true);
+
+  Future<void> _closeWhere(
+    bool Function(String clientId, String connectionScopeId) matches,
+  ) async {
+    // Best-effort: a session that fails to close cleanly (e.g. the socket is
+    // already gone) must not block the others.
+    Future<void> quietly(Future<void> Function() close) async {
       try {
-        await close(id);
-      } catch (_) {
-        // Best-effort: a session that fails to close cleanly (e.g. the
-        // socket is already gone) must not block the remaining sessions
-        // from being torn down too.
-      }
+        await close();
+      } catch (_) {}
     }
+
+    final openings = [
+      for (final o in _openings)
+        if (matches(o.clientId, o.connectionScopeId)) o,
+    ];
+    for (final opening in openings) {
+      opening.cancelled = true;
+    }
+    await Future.wait([
+      for (final opening in openings)
+        if (opening.connection case final connection?)
+          quietly(connection.close),
+      for (final s in _sessions.values.toList())
+        if (matches(s.clientId, s.connectionScopeId))
+          quietly(() => close(s.sessionId)),
+    ]);
   }
 
   /// Stops the idle sweep and drops bookkeeping for whatever sessions remain.
@@ -309,6 +393,10 @@ class McpSessionPool {
       unawaited(sub.cancel());
     }
     _clientChangeSubs.clear();
+    for (final opening in _openings) {
+      opening.cancelled = true;
+      unawaited(opening.connection?.close());
+    }
     for (final session in _sessions.values) {
       unawaited(_closeSurface(session, 'ShellVibe is shutting down'));
       unawaited(session.shell.close());

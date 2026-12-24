@@ -246,6 +246,7 @@ class FileTransferTool with McpArgReaders implements McpToolHandler {
                 bytes: plan.bytes,
                 replacesExisting: plan.replacesExisting,
               ),
+              cancellation: ctx.cancellation,
             ),
           );
           if (!approval.approved) {
@@ -261,6 +262,7 @@ class FileTransferTool with McpArgReaders implements McpToolHandler {
           break;
       }
 
+      ctx.throwIfCancelled();
       final stopwatch = Stopwatch()..start();
       final (bytes, sha256) = upload
           ? await _upload(client, session, plan, limit)
@@ -342,6 +344,7 @@ class FileTransferTool with McpArgReaders implements McpToolHandler {
 
     final String remotePath;
     int? remoteSize;
+    int? remoteMode;
     if (entry == null) {
       if (!upload) {
         throw McpToolException(
@@ -392,6 +395,7 @@ class FileTransferTool with McpArgReaders implements McpToolHandler {
         );
       }
       remoteSize = target.size;
+      remoteMode = target.mode?.value;
     }
 
     final String localResolved;
@@ -460,6 +464,7 @@ class FileTransferTool with McpArgReaders implements McpToolHandler {
       localPath: localResolved,
       remotePath: remotePath,
       bytes: bytes,
+      remoteMode: remoteMode,
       replacesExisting: replacesExisting,
       touchesCredentialPath: [
         remoteArg,
@@ -491,6 +496,8 @@ class FileTransferTool with McpArgReaders implements McpToolHandler {
     });
     SftpFile? remote;
     try {
+      await temp.create(exclusive: true);
+      await _restrictMode(temp, plan);
       remote = await sftp.open(plan.remotePath);
       final sink = temp.openWrite();
       try {
@@ -511,7 +518,22 @@ class FileTransferTool with McpArgReaders implements McpToolHandler {
       }
       timer.cancel();
       if (timedOut) throw TimeoutException(null);
-      await temp.rename(plan.localPath);
+      if (!plan.replacesExisting) {
+        // Claims the name, or fails if something took it since the user was
+        // asked: they approved a new file, not a replacement.
+        try {
+          await File(plan.localPath).create(exclusive: true);
+        } on PathExistsException {
+          throw _appeared(plan.localPath);
+        }
+      }
+      try {
+        await temp.rename(plan.localPath);
+      } catch (_) {
+        // The empty file above is ours, and would pass for the download.
+        if (!plan.replacesExisting) await File(plan.localPath).delete();
+        rethrow;
+      }
     } catch (_) {
       if (timedOut) throw _timeoutError(limit);
       rethrow;
@@ -528,6 +550,30 @@ class FileTransferTool with McpArgReaders implements McpToolHandler {
     hash.close();
     return (bytes, _hex((await hash.hash()).bytes));
   }
+
+  /// Gives [temp], still empty, the mode of the file it will replace, or
+  /// keeps it from being readable by more people than the server's file is.
+  static Future<void> _restrictMode(File temp, _TransferPlan plan) async {
+    if (Platform.isWindows) return;
+    final current = (await temp.stat()).mode & 0x1FF;
+    final wanted = plan.replacesExisting
+        ? (await File(plan.localPath).stat()).mode & 0x1FF
+        : (current & (plan.remoteMode ?? current)) | 0x180; // u+rw
+    if (wanted == current) return;
+    final result = await Process.run('chmod', [
+      wanted.toRadixString(8),
+      temp.path,
+    ]);
+    if (result.exitCode != 0) {
+      throw FileSystemException('chmod failed: ${result.stderr}', temp.path);
+    }
+  }
+
+  McpToolException _appeared(String path) => McpToolException(
+    McpErrorCode.destinationExists,
+    'A file appeared at "$path" after this transfer was checked, so it was '
+    'left alone. Call again to have replacing it checked.',
+  );
 
   /// Streams the local file into [openRemoteReplacement]'s temp file and
   /// commits it only once it is whole.
@@ -549,8 +595,21 @@ class FileTransferTool with McpArgReaders implements McpToolHandler {
       timedOut = true;
       unawaited(sftp.close());
     });
+    // The remote twin of the check a download makes. SFTP cannot claim a name
+    // and rename over it in one step, so a small gap before the commit stays.
+    Future<void> refuseIfAppeared() async {
+      if (plan.replacesExisting) return;
+      try {
+        await sftp.stat(plan.remotePath, followLink: false);
+      } catch (_) {
+        return;
+      }
+      throw _appeared(plan.remotePath);
+    }
+
     RemoteReplacement? replacement;
     try {
+      await refuseIfAppeared();
       replacement = await openRemoteReplacement(
         sftp,
         plan.remotePath,
@@ -572,6 +631,7 @@ class FileTransferTool with McpArgReaders implements McpToolHandler {
       // was in fact replaced.
       timer.cancel();
       if (timedOut) throw TimeoutException(null);
+      if (!replacement.writesInPlace) await refuseIfAppeared();
       await replacement.commit(sftp);
       committed = true;
     } catch (_) {
@@ -644,6 +704,9 @@ class _TransferPlan {
   final String localPath;
   final String remotePath;
   final int? bytes;
+
+  /// The remote file's mode, or null for an upload that creates one.
+  final int? remoteMode;
   final bool replacesExisting;
   final bool touchesCredentialPath;
 
@@ -651,6 +714,7 @@ class _TransferPlan {
     required this.localPath,
     required this.remotePath,
     required this.bytes,
+    required this.remoteMode,
     required this.replacesExisting,
     required this.touchesCredentialPath,
   });

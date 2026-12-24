@@ -71,4 +71,4 @@ final class McpRequestDispatcherProvider
 }
 
 String _$mcpRequestDispatcherHash() =>
-    r'1d6385eb4943bc7483de2d17244cca0dc0d947c8';
+    r'11cc9fc60f567b9c1b4f32ba2931e4a1121738aa';

@@ -22,6 +22,14 @@ typedef McpTransportRequestHandler =
       String? connectionId,
     );
 
+/// Handles one already-authenticated notification. Nothing is sent back.
+typedef McpTransportNotificationHandler =
+    void Function(
+      String clientId,
+      JsonRpcNotification notification,
+      String? connectionId,
+    );
+
 /// Verifies a bearer token and returns the id of the client it belongs to,
 /// or `null` if the token is missing, malformed, revoked, or expired.
 typedef McpTransportAuthenticator =
@@ -78,6 +86,10 @@ class McpHttpTransportStartException implements Exception {
 final class McpHttpTransport {
   /// Handles authenticated requests. See [McpTransportRequestHandler].
   final McpTransportRequestHandler onRequest;
+
+  /// Handles authenticated notifications; without it they are only
+  /// acknowledged.
+  final McpTransportNotificationHandler? onNotification;
 
   /// Verifies bearer tokens. See [McpTransportAuthenticator].
   final McpTransportAuthenticator authenticate;
@@ -137,6 +149,7 @@ final class McpHttpTransport {
   McpHttpTransport({
     required this.onRequest,
     required this.authenticate,
+    this.onNotification,
     this.startPort = 7433,
     this.maxRequestsPerMinute = 120,
   });
@@ -391,8 +404,13 @@ final class McpHttpTransport {
       return;
     }
 
+    // [stop] ran while this request was still being read: it must not start
+    // anything the stop has already gone past.
+    if (!isRunning) return;
+
     switch (message) {
       case JsonRpcNotification():
+        onNotification?.call(clientId, message, _connectionId(request));
         // Fire-and-acknowledge per the MCP Streamable HTTP transport: a
         // notification has no id to reply to, so the only meaningful
         // response is "received", not a result.

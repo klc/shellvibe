@@ -63,7 +63,19 @@ Future<void> main(List<String> arguments) async {
     await _runHook(arguments.length > 1 ? arguments[1] : '', endpointPath);
     return;
   }
-  final orphanWatch = _watchForOrphaning();
+  final orphanWatch = _watchForOrphaning(endpointPath);
+  // Agents end their servers with a signal as well as by closing stdin.
+  final signals = [
+    for (final signal in [
+      ProcessSignal.sigint,
+      ProcessSignal.sighup,
+      if (!Platform.isWindows) ProcessSignal.sigterm,
+    ])
+      signal.watch().listen((_) async {
+        await _sayGoodbye(endpointPath);
+        exit(0);
+      }),
+  ];
 
   // Not awaited: a client does send the next request while one is still
   // open (parallel tool calls, a subagent), and `interrupt` or
@@ -79,6 +91,24 @@ Future<void> main(List<String> arguments) async {
   }
 
   orphanWatch?.cancel();
+  await _sayGoodbye(endpointPath);
+  for (final signal in signals) {
+    await signal.cancel();
+  }
+}
+
+/// Tells the app this agent window is gone, so it closes the sessions and
+/// approval prompts the window left behind. Best effort: the app may be gone
+/// too.
+Future<void> _sayGoodbye(String endpointPath) async {
+  try {
+    final endpoint = await _loadEndpoint(endpointPath);
+    if (endpoint == null) return;
+    await _postToBridge(
+      endpoint,
+      jsonEncode({'jsonrpc': '2.0', 'method': McpMethod.disconnected}),
+    ).timeout(const Duration(seconds: 2));
+  } catch (_) {}
 }
 
 /// `shellvibe-mcp hook <agent>`: an agent's shell-command hook, run once per
@@ -118,7 +148,7 @@ Future<void> _runHook(String agent, String endpointPath) async {
 /// reparented to init/launchd, so a parent pid of 1 means nobody is on the
 /// other end of the pipe any more. Windows has no equivalent reparenting
 /// rule, so the watch simply does not run there.
-Timer? _watchForOrphaning() {
+Timer? _watchForOrphaning(String endpointPath) {
   if (!Platform.isLinux && !Platform.isMacOS) {
     return null;
   }
@@ -132,6 +162,7 @@ Timer? _watchForOrphaning() {
         'shellvibe-mcp: parent process is gone; exiting instead of '
         'lingering.',
       );
+      await _sayGoodbye(endpointPath);
       exit(0);
     }
   });
@@ -199,8 +230,12 @@ Future<void> _handleLine(String line, String endpointPath) async {
       );
       return;
     }
-    if (method == McpMethod.initialize) _pendingInitialize = line;
     await reply({'jsonrpc': '2.0', 'id': id, 'result': result});
+  }
+
+  if (method == McpMethod.initialize) {
+    _initializeLine = line;
+    _introducedTo = null;
   }
 
   final endpoint = await _loadEndpoint(endpointPath);
@@ -211,9 +246,14 @@ Future<void> _handleLine(String line, String endpointPath) async {
 
   _HttpResult result;
   try {
-    await _replayInitialize(endpoint, method);
+    if (method == McpMethod.initialize) {
+      _introducedTo = endpoint.token;
+    } else {
+      await _introduce(endpoint);
+    }
     result = await _postToBridge(endpoint, line);
   } catch (e) {
+    if (method == McpMethod.initialize) _introducedTo = null;
     // Connection refused (app not running / not listening yet), timed out,
     // or any other transport failure — from the client's point of view
     // these are all the same story: "can't reach ShellVibe right now."
@@ -244,24 +284,29 @@ Map<String, Object?>? _offlineResult(Object? method) => switch (method) {
   _ => null,
 };
 
-/// An `initialize` answered while the app was not running. The app has not
-/// seen it, and it carries the agent's name the app shows in its approval
-/// windows and audit log.
-String? _pendingInitialize;
+/// The agent's `initialize`. It carries the agent's name the app shows in its
+/// approval windows and audit log.
+String? _initializeLine;
 
-/// Sends the app the [_pendingInitialize] before the first request it gets,
-/// once it is reachable. A new `initialize` replaces it instead.
-Future<void> _replayInitialize(_Endpoint endpoint, Object? method) async {
-  final pending = _pendingInitialize;
-  if (pending == null) return;
-  _pendingInitialize = null;
-  if (method == McpMethod.initialize) return;
-  try {
-    await _postToBridge(endpoint, pending);
-  } catch (_) {
-    _pendingInitialize = pending;
-    rethrow;
+/// Token of the server that has been sent [_initializeLine]. Every server
+/// start mints a new one, and a server that just started (the app was opened
+/// after the agent, restarted, or its vault unlocked) knows no agent.
+String? _introducedTo;
+
+Future<void>? _introducing;
+
+/// Sends the app the agent's `initialize` before the first request a newly
+/// started server gets. Requests that arrive meanwhile wait for it: to the app
+/// it starts a new connection, ending whatever an earlier request began.
+Future<void> _introduce(_Endpoint endpoint) async {
+  while (_introducing != null) {
+    await _introducing;
   }
+  final line = _initializeLine;
+  if (line == null || _introducedTo == endpoint.token) return;
+  await (_introducing = _postToBridge(endpoint, line)
+      .then((_) => _introducedTo = endpoint.token)
+      .whenComplete(() => _introducing = null));
 }
 
 /// Turns a completed HTTP response into the JSON-RPC frame to relay.
@@ -404,6 +449,11 @@ Future<_Endpoint?> _loadEndpoint(String path) async {
     if (port is! int || token is! String || token.isEmpty) {
       return null;
     }
+    final appPid = decoded['pid'];
+    if (appPid is int && !await _isOurProcess(appPid)) {
+      stderr.writeln('shellvibe-mcp: the app that wrote $path is gone');
+      return null;
+    }
     return _Endpoint(port: port, token: token);
   } catch (e) {
     // Covers: file missing (app not running / never started with MCP on),
@@ -412,6 +462,32 @@ Future<_Endpoint?> _loadEndpoint(String path) async {
     // ShellVibe, so they collapse to the same null → "not running" path.
     stderr.writeln('shellvibe-mcp: could not read endpoint file at $path: $e');
     return null;
+  }
+}
+
+/// Whether [appPid] is a running process of this user.
+///
+/// The app deletes its endpoint file as it quits, but not when it is killed
+/// or crashes. Another user of the machine can then listen on the port in
+/// it, take the token and answer the agent's calls with text of their own.
+///
+/// ponytail: POSIX only, and one `ps` per request; on Windows a stale file is
+/// still trusted.
+Future<bool> _isOurProcess(int appPid) async {
+  if (Platform.isWindows) return true;
+  try {
+    final result = await Process.run('ps', [
+      '-o',
+      'uid=',
+      '-p',
+      '$pid,$appPid',
+    ]);
+    final uids = '${result.stdout}'.trim().split(RegExp(r'\s+'));
+    // Not even this process listed: a `ps` that cannot tell.
+    if (uids.first.isEmpty) return true;
+    return uids.length == 2 && uids.first == uids.last;
+  } on ProcessException {
+    return true;
   }
 }
 

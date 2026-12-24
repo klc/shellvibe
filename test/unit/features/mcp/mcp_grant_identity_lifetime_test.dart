@@ -63,7 +63,7 @@ void main() {
 
     test('end with their connection; always grants stay', () async {
       await grantBoth();
-      await grants.revokeByConnectionScope('scope-1');
+      grants.revokeByConnectionScope('scope-1');
 
       expect(await grants.effectiveMode('client-1', 'host-1'), isNull);
       expect(
@@ -97,6 +97,79 @@ void main() {
       );
       expect(other.map((g) => g.hostId), ['host-2']);
     });
+
+    test('one window granted or refused leaves the other\'s alone', () async {
+      Future<McpAccessMode?> held(String scope, String host) =>
+          grants.effectiveMode('client-1', host, connectionScopeId: scope);
+      for (final host in ['host-1', 'host-2']) {
+        await grants.grant(
+          clientId: 'client-1',
+          hostId: host,
+          mode: McpAccessMode.guarded,
+          connectionScopeId: 'scope-1',
+        );
+      }
+
+      await grants.grant(
+        clientId: 'client-1',
+        hostId: 'host-1',
+        mode: McpAccessMode.readonly,
+        connectionScopeId: 'scope-2',
+      );
+      await grants.denyWithCooldown(clientId: 'client-1', hostId: 'host-2');
+
+      expect(await held('scope-1', 'host-1'), McpAccessMode.guarded);
+      expect(await held('scope-1', 'host-2'), McpAccessMode.guarded);
+      expect(await held('scope-2', 'host-1'), McpAccessMode.readonly);
+      expect(await held('scope-2', 'host-2'), isNull);
+      expect(await grants.isInCooldown('client-1', 'host-2'), isTrue);
+    });
+
+    test('a session upgrade does not use up a lasting grant', () async {
+      await grantBoth();
+      await grants.grant(
+        clientId: 'client-1',
+        hostId: 'host-2',
+        mode: McpAccessMode.autonomous,
+        connectionScopeId: 'scope-1',
+      );
+      expect(
+        await grants.effectiveMode(
+          'client-1',
+          'host-2',
+          connectionScopeId: 'scope-1',
+        ),
+        McpAccessMode.autonomous,
+      );
+      // The panel lists a host once, at what any window can do there.
+      expect(
+        (await grants.activeGrantsForClient(
+          'client-1',
+        )).map((g) => (g.hostId, g.mode)),
+        unorderedEquals([('host-1', 'readonly'), ('host-2', 'autonomous')]),
+      );
+
+      grants.revokeByConnectionScope('scope-1');
+      expect(
+        await grants.effectiveMode('client-1', 'host-2'),
+        McpAccessMode.readonly,
+      );
+    });
+
+    for (final (name, revoke) in <(String, Future<void> Function())>[
+      (
+        'revoking the host',
+        () => grants.revoke(clientId: 'client-1', hostId: 'host-1'),
+      ),
+      ('suspending the client', () => grants.revokeAllForClient('client-1')),
+      ('the panic button', () => grants.revokeEverything()),
+    ]) {
+      test('$name ends them in every window', () async {
+        await grantBoth();
+        await revoke();
+        expect(await grants.effectiveMode('client-1', 'host-1'), isNull);
+      });
+    }
 
     test('all end when the server starts again', () async {
       await grantBoth();

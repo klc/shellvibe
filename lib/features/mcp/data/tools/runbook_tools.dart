@@ -505,6 +505,7 @@ class RunRunbookTool with McpArgReaders implements McpToolHandler {
           for (final host in hosts)
             RunbookApprovalHost(id: host.id, label: host.label),
         ],
+        cancellation: ctx.cancellation,
       ),
     );
 
@@ -554,6 +555,7 @@ class RunRunbookTool with McpArgReaders implements McpToolHandler {
       throw busy;
     }
 
+    ctx.throwIfCancelled();
     final runId = const Uuid().v4();
     final started = DateTime.now();
     final done = gateway.start(
@@ -601,6 +603,20 @@ class RunRunbookTool with McpArgReaders implements McpToolHandler {
           })
           .catchError((Object _) {}),
     );
+
+    // The run registers itself only after a read of its own. A server stop
+    // looks for a registered run to cancel, so this call, which the stop
+    // cancels, stays open until there is one and then ends it itself.
+    var settled = false;
+    unawaited(
+      done.then((_) => settled = true, onError: (Object _) => settled = true),
+    );
+    while (gateway.current?.id != runId && !settled) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
+    if (ctx.isCancelled && gateway.current?.id == runId) {
+      await gateway.cancel();
+    }
 
     final run = gateway.current;
     return {

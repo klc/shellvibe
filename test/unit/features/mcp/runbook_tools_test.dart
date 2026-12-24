@@ -43,6 +43,9 @@ class FakeGateway implements RunbookRunGateway {
         })
       >[];
   Completer<void> done = Completer<void>();
+
+  /// Set, a started run becomes [current] only once this completes.
+  Completer<void>? register;
   int cancels = 0;
 
   @override
@@ -53,7 +56,7 @@ class FakeGateway implements RunbookRunGateway {
     required RunStrategy strategy,
     required RunTrigger triggeredBy,
     required String runId,
-  }) {
+  }) async {
     started.add((
       runbook: runbook,
       hostIds: [for (final h in hosts) h.id],
@@ -62,6 +65,7 @@ class FakeGateway implements RunbookRunGateway {
       trigger: triggeredBy,
       runId: runId,
     ));
+    await register?.future;
     isRunning = true;
     current = ActiveRun(
       id: runId,
@@ -90,6 +94,13 @@ const _ctx = McpToolContext(
   clientName: 'Claude Code',
   workspaceId: 'ws',
   connectionScopeId: 'scope',
+);
+McpToolContext _cancellable(McpCancellation cancellation) => McpToolContext(
+  clientId: _ctx.clientId,
+  clientName: _ctx.clientName,
+  workspaceId: _ctx.workspaceId,
+  connectionScopeId: _ctx.connectionScopeId,
+  cancellation: cancellation,
 );
 const _other = McpToolContext(
   clientId: 'client-2',
@@ -775,6 +786,52 @@ void main() {
         (await auditRows()).single['args'],
         containsPair('description', 'Roll out the fix'),
       );
+    });
+
+    test('a call given up on starts nothing once approved', () async {
+      await seed();
+      final cancellation = McpCancellation();
+      final future = expectLater(
+        run.execute(_cancellable(cancellation), {
+          'runbookId': 'rb',
+          'hostIds': ['h2'],
+        }),
+        throwsA(isA<McpToolException>()),
+      );
+      await answer(
+        const RunbookApprovalDecision(
+          approved: true,
+          secretValues: {'token': 'x'},
+        ),
+      );
+      cancellation.cancel();
+      await future;
+      expect(gateway.started, isEmpty);
+    });
+
+    // A server stop cancels the call, then whatever run it can see. This one
+    // is started but not registered yet.
+    test('a run that registers after the stop is ended', () async {
+      await seed();
+      gateway.register = Completer<void>();
+      final cancellation = McpCancellation();
+      final future = run.execute(_cancellable(cancellation), {
+        'runbookId': 'rb',
+        'hostIds': ['h2'],
+      });
+      await answer(
+        const RunbookApprovalDecision(
+          approved: true,
+          secretValues: {'token': 'x'},
+        ),
+      );
+      while (gateway.started.isEmpty) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      cancellation.cancel();
+      gateway.register!.complete();
+      await future;
+      expect(gateway.cancels, 1);
     });
 
     test('denied: no run, and a refusal in the log', () async {

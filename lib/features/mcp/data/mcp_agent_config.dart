@@ -48,8 +48,13 @@ String? mcpAgentConfigPath(
   final home = environment[isWindows ? 'USERPROFILE' : 'HOME'];
   if (home == null || home.isEmpty) return null;
   final appData = environment['APPDATA'] ?? '';
+  final claudeDir = environment['CLAUDE_CONFIG_DIR'] ?? '';
   return switch (app) {
-    McpAgentApp.claudeCode => path.join(home, '.claude.json'),
+    // Set, CLAUDE_CONFIG_DIR takes the place of the home directory here.
+    McpAgentApp.claudeCode => path.join(
+      claudeDir.isEmpty ? home : claudeDir,
+      '.claude.json',
+    ),
     McpAgentApp.claudeDesktop when isMacOS => path.join(
       home,
       'Library',

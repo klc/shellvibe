@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'mcp_enums.dart';
 
 export '../../../../core/mcp/mcp_errors.dart' show McpToolException;
@@ -16,6 +18,21 @@ class RedactionResult {
   final int count;
 
   const RedactionResult(this.text, this.count);
+}
+
+/// Tells one `tools/call` that nobody is waiting for it any more: the agent
+/// cancelled it, its window closed, or the server stopped. Whatever the call
+/// has not started by then must not start.
+class McpCancellation {
+  final Completer<void> _cancelled = Completer<void>();
+
+  bool get isCancelled => _cancelled.isCompleted;
+
+  Future<void> get whenCancelled => _cancelled.future;
+
+  void cancel() {
+    if (!isCancelled) _cancelled.complete();
+  }
 }
 
 /// One command's classification, including the self-correction hint that makes
@@ -59,6 +76,25 @@ class PolicyDecision {
     this.hint,
     this.fromRememberedApproval = false,
   });
+
+  /// This decision under [mode], refused when only a remembered approval
+  /// allows it and [mode] is read only. The user said yes before the host or
+  /// the grant was limited, and read only runs nothing but plain reads.
+  PolicyDecision heldTo(McpAccessMode mode) {
+    if (!fromRememberedApproval ||
+        mode != McpAccessMode.readonly ||
+        category == RiskCategory.readonlySafe) {
+      return this;
+    }
+    return PolicyDecision(
+      action: PolicyAction.deny,
+      category: category,
+      message:
+          'This command was refused in ${mode.name} mode (category: '
+          '${category.wireName}). It was approved before access was limited '
+          'to read only.',
+    );
+  }
 }
 
 /// The context a command is judged in.
@@ -215,6 +251,10 @@ class CommandApprovalRequest {
   /// nothing decides on it.
   final String? description;
 
+  /// The call that asks. Cancelled, the request is refused and its window
+  /// closes.
+  final McpCancellation? cancellation;
+
   const CommandApprovalRequest({
     required this.clientId,
     required this.clientName,
@@ -226,6 +266,7 @@ class CommandApprovalRequest {
     required this.canRemember,
     this.transfer,
     this.description,
+    this.cancellation,
   });
 }
 
@@ -319,6 +360,10 @@ class RunbookApprovalRequest {
   /// [CommandApprovalRequest.description]. Shown as the agent's claim only.
   final String? description;
 
+  /// The call that asks. Cancelled, the request is refused and its window
+  /// closes.
+  final McpCancellation? cancellation;
+
   const RunbookApprovalRequest({
     required this.clientId,
     required this.clientName,
@@ -330,6 +375,7 @@ class RunbookApprovalRequest {
     this.secretFields = const [],
     this.description,
     this.isSnippet = false,
+    this.cancellation,
   });
 }
 
@@ -360,12 +406,17 @@ class HostAccessRequest {
   final String reason;
   final List<HostAccessCandidate> candidates;
 
+  /// The call that asks. Cancelled, the request is refused and its window
+  /// closes.
+  final McpCancellation? cancellation;
+
   const HostAccessRequest({
     required this.clientId,
     required this.clientName,
     required this.workspaceId,
     required this.reason,
     required this.candidates,
+    this.cancellation,
   });
 }
 
@@ -402,6 +453,10 @@ class HostAddRequest {
   /// agent.
   final List<HostAddIdentity> identities;
 
+  /// The call that asks. Cancelled, the request is refused and its window
+  /// closes.
+  final McpCancellation? cancellation;
+
   const HostAddRequest({
     required this.clientId,
     required this.clientName,
@@ -410,6 +465,7 @@ class HostAddRequest {
     required this.port,
     this.username,
     this.identities = const [],
+    this.cancellation,
   });
 }
 

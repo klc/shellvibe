@@ -121,6 +121,7 @@ class AddHostTool with McpArgReaders implements McpToolHandler {
           for (final i in identities)
             HostAddIdentity(id: i.id, title: i.title, username: i.username),
         ],
+        cancellation: ctx.cancellation,
       ),
     );
 

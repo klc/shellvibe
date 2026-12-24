@@ -14,8 +14,9 @@ McpClientRepository mcpClientRepository(Ref ref) {
   return McpClientRepository(ref.watch(mcpDaoProvider));
 }
 
-/// Auto-disposing provider for [McpGrantRepository].
-@riverpod
+/// Provider for [McpGrantRepository]. `keepAlive`: it holds the "this session"
+/// grants, which must last as long as the connections they belong to.
+@Riverpod(keepAlive: true)
 McpGrantRepository mcpGrantRepository(Ref ref) {
   return McpGrantRepository(ref.watch(mcpDaoProvider));
 }

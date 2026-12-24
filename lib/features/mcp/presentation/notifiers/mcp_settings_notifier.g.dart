@@ -55,7 +55,7 @@ final class McpSettingsNotifierProvider
 }
 
 String _$mcpSettingsNotifierHash() =>
-    r'4c1510a1dbe429139123b0d1bfac34e910e2e481';
+    r'3bcca742457a4426342c110d4e5e4e5153e7c5af';
 
 /// Owns the current workspace's AI-access settings: the master switch, the
 /// live server view, and the tunable numeric knobs.

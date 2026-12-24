@@ -26,6 +26,7 @@ part 'mcp_server_controller.g.dart';
 typedef McpHttpTransportFactory =
     McpHttpTransport Function({
       required McpTransportRequestHandler onRequest,
+      required McpTransportNotificationHandler? onNotification,
       required McpTransportAuthenticator authenticate,
     });
 
@@ -87,6 +88,10 @@ class McpServerController {
   /// *whatever* handler exists with the vault gate below.
   final McpTransportRequestHandler onRequest;
 
+  /// Handles an authenticated notification. Not behind the vault gate: all
+  /// one can do is end something.
+  final McpTransportNotificationHandler? onNotification;
+
   /// Mirrors `VaultState.allowsDeviceLink`. See the class docstring.
   final bool Function() isVaultAvailable;
 
@@ -132,6 +137,7 @@ class McpServerController {
     required this.onRequest,
     required this.isVaultAvailable,
     required this.activeWorkspaceId,
+    this.onNotification,
     this.onStopped,
     this.onStarting,
   });
@@ -188,6 +194,7 @@ class McpServerController {
 
     final transport = transportFactory(
       onRequest: _guardedOnRequest,
+      onNotification: onNotification,
       authenticate: _authenticate,
     );
 
@@ -347,7 +354,10 @@ McpServerController mcpServerController(Ref ref) {
   Future<void> endAgentActivity() async {
     // On app exit the container is going away with everything in it.
     if (disposed) return;
-    // Pending prompts first, so every handler waiting on one resumes with a
+    // Calls first, whatever each is waiting on, so none goes on to open a
+    // session or a prompt behind the lines below.
+    dispatcher.cancelCalls();
+    // Pending prompts next, so every handler waiting on one resumes with a
     // refusal before its session disappears under it.
     ref.read(approvalCoordinatorProvider).cancelAll();
     await ref.read(mcpSessionPoolProvider).closeAll();
@@ -359,10 +369,19 @@ McpServerController mcpServerController(Ref ref) {
   }
 
   final controller = McpServerController(
-    transportFactory: ({required onRequest, required authenticate}) =>
-        McpHttpTransport(onRequest: onRequest, authenticate: authenticate),
+    transportFactory:
+        ({
+          required onRequest,
+          required onNotification,
+          required authenticate,
+        }) => McpHttpTransport(
+          onRequest: onRequest,
+          onNotification: onNotification,
+          authenticate: authenticate,
+        ),
     clients: repository,
     onRequest: dispatcher.handle,
+    onNotification: dispatcher.handleNotification,
     isVaultAvailable: () => _vaultAllowsMcp(ref.read(vaultProvider)),
     activeWorkspaceId: () => ref.read(activeWorkspaceIdProvider),
     onStopped: endAgentActivity,

@@ -102,7 +102,14 @@ class OpenSessionTool with McpArgReaders implements McpToolHandler {
       decision = await _approveRunAs(ctx, host, effectiveMode, runAs);
     }
 
+    // Whatever was awaited above, the server may have stopped meanwhile: a
+    // session opened now would be one nothing closes.
+    ctx.throwIfCancelled();
+
     final McpSession session;
+    final String uname;
+    final String shell;
+    final String user;
     try {
       session = await sessionPool.open(
         clientId: ctx.clientId,
@@ -112,19 +119,31 @@ class OpenSessionTool with McpArgReaders implements McpToolHandler {
         host: host,
         runAs: runAs,
       );
+      try {
+        // `uname -a` / `echo $0` / `id -un` are run unquoted-literal on
+        // purpose (not passed through the agent's own command path): they
+        // are fixed diagnostic probes, not agent input, so there is nothing
+        // here for the policy engine to evaluate — every open session gets
+        // exactly these reads regardless of host mode.
+        uname = (await session.shell.run('uname -a')).stdout.trim();
+        shell = (await session.shell.run(r'echo $0')).stdout.trim();
+        user = (await session.shell.run('id -un')).stdout.trim();
+        // Closed or given up on while the probes ran.
+        sessionPool.requireOwned(
+          ctx.clientId,
+          ctx.connectionScopeId,
+          session.sessionId,
+        );
+        ctx.throwIfCancelled();
+      } catch (_) {
+        // The agent never learns this session's id, so it could not close it.
+        await sessionPool.close(session.sessionId);
+        rethrow;
+      }
     } catch (_) {
       await _audit(ctx, hostId, host.label, AuditDecision.error, runAs: runAs);
       rethrow;
     }
-
-    // `uname -a` / `echo $0` / `id -un` are run unquoted-literal on purpose
-    // (not passed through the agent's own command path): they are fixed
-    // diagnostic probes, not agent input, so there is nothing here for the
-    // policy engine to evaluate — every open session gets exactly these
-    // reads regardless of host mode.
-    final uname = await session.shell.run('uname -a');
-    final shell = await session.shell.run(r'echo $0');
-    final user = (await session.shell.run('id -un')).stdout.trim();
     session.lastActivityAt = DateTime.now();
 
     // The policy treats every command here as running as [runAs]; a shell
@@ -150,8 +169,8 @@ class OpenSessionTool with McpArgReaders implements McpToolHandler {
     return {
       'sessionId': session.sessionId,
       'cwd': session.shell.cwd,
-      'shell': shell.stdout.trim(),
-      'uname': uname.stdout.trim(),
+      'shell': shell,
+      'uname': uname,
       'user': user,
       'mode': effectiveMode.name,
       'tabId': session.tabId,
@@ -168,7 +187,7 @@ class OpenSessionTool with McpArgReaders implements McpToolHandler {
     String runAs,
   ) async {
     final command = 'sudo -u $runAs -s';
-    final policy = await policyEngine.evaluate(
+    final policy = (await policyEngine.evaluate(
       CommandContext(
         command: command,
         cwd: '',
@@ -181,7 +200,7 @@ class OpenSessionTool with McpArgReaders implements McpToolHandler {
         connectionScopeId: ctx.connectionScopeId,
       ),
       workspaceId: ctx.workspaceId,
-    );
+    )).heldTo(mode);
 
     Future<Never> refuse(String message) async {
       await _audit(
@@ -218,6 +237,7 @@ class OpenSessionTool with McpArgReaders implements McpToolHandler {
             category: policy.category,
             canRemember: policyEngine.canRemember(policy.category),
             description: 'Open a session where every command runs as "$runAs".',
+            cancellation: ctx.cancellation,
           ),
         );
         if (!approval.approved) {
