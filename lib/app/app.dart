@@ -298,9 +298,7 @@ class _ShellVibeAppState extends ConsumerState<ShellVibeApp>
     // would let the vault open unlocked hours later; [_onReturned] checks the
     // wall clock for that case.
     _autoLockTimer?.cancel();
-    _autoLockTimer = Timer(_autoLockDelay, () {
-      unawaited(ref.read(vaultProvider.notifier).lock());
-    });
+    _autoLockTimer = Timer(_autoLockDelay, _autoLock);
   }
 
   Duration get _autoLockSetting => Duration(
@@ -345,6 +343,15 @@ class _ShellVibeAppState extends ConsumerState<ShellVibeApp>
     _idleTimer = Timer(delay - idle, _checkIdle);
   }
 
+  /// Locks after an absence. Not only an unlocked vault: an unlock may be in
+  /// flight. One without a master password has nothing to lock, and locking
+  /// it anyway closed every AI and Device Link session.
+  void _autoLock() {
+    final status = ref.read(vaultProvider).value?.status;
+    if (status == VaultStatus.unconfigured) return;
+    unawaited(ref.read(vaultProvider.notifier).lock());
+  }
+
   void _lockIfUnlocked() {
     if (ref.read(vaultProvider).value?.status != VaultStatus.unlocked) return;
     unawaited(ref.read(vaultProvider.notifier).lock());
@@ -364,7 +371,7 @@ class _ShellVibeAppState extends ConsumerState<ShellVibeApp>
       if (away.isNegative || away >= _autoLockDelay) {
         // Flips the vault to locked synchronously, so the Device Link calls
         // below already see it closed.
-        unawaited(ref.read(vaultProvider.notifier).lock());
+        _autoLock();
       }
     }
 

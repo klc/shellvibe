@@ -148,6 +148,24 @@ void main() {
 
     expect(vault.locks, 0);
   });
+
+  // Locking a vault with nothing to unlock it with closed every AI and Device
+  // Link session on the way.
+  testWidgets('a vault without a master password is left alone', (
+    tester,
+  ) async {
+    vault = _RecordingVaultNotifier(VaultStatus.unconfigured);
+    await pumpApp(tester, autoLock: 60);
+
+    lifecycle(tester, leave);
+    now = now.add(const Duration(hours: 3));
+    await tester.pump(const Duration(seconds: 61));
+    lifecycle(tester, [...comeBack, AppLifecycleState.resumed]);
+
+    expect(vault.locks, 0);
+    await tester.pumpAndSettle();
+  });
+
   group('on a desktop', () {
     setUp(() => debugPlatformCapabilitiesOverride = TargetPlatform.macOS);
     tearDown(() => debugPlatformCapabilitiesOverride = null);
