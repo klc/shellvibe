@@ -266,6 +266,139 @@ void main() {
       expect(result.seeded, 1);
     });
 
+    test(
+      'the first edit made on the second device wins on the first',
+      () async {
+        // The first device put its rows at clocks above the ones it had just
+        // told the ground, and its fortieth host then outranked the edit.
+        final desktop = await device('desktop');
+        await desktop.addHosts(40);
+        await desktop.joinSync(syncKey, passphrase);
+        final phone = await device('phone');
+        await phone.joinSync(syncKey, passphrase);
+
+        await phone.db.hostsDao.updateHostById(
+          'host-40',
+          const HostsCompanion(label: Value('edited on the phone')),
+        );
+        await phone.engine.syncOnce();
+        await desktop.engine.syncOnce();
+
+        final row = (await desktop.db.select(desktop.db.hosts).get())
+            .firstWhere((h) => h.id == 'host-40');
+        expect(row.label, 'edited on the phone');
+      },
+    );
+
+    test('a row deleted before a device joined stays deleted there', () async {
+      // An edit made before the delete and sent after the ground was taken
+      // brought the host back on the new device alone.
+      final desktop = await device('desktop');
+      await desktop.addHosts(2);
+      await desktop.joinSync(syncKey, passphrase);
+      final phone = await device('phone');
+      await phone.joinSync(syncKey, passphrase);
+
+      Future<void> edit(_Device d, String label) => d.db.hostsDao
+          .updateHostById('host-1', HostsCompanion(label: Value(label)));
+      await edit(phone, 'late');
+      for (var i = 0; i < 5; i++) {
+        await edit(desktop, 'v$i');
+      }
+      await desktop.db.hostsDao.deleteHost('host-1');
+      await desktop.engine.syncOnce();
+      await desktop.refreshGroundForced(syncKey, passphrase);
+
+      final tablet = await device('tablet');
+      await tablet.joinSync(syncKey, passphrase);
+      for (final d in [phone, desktop, tablet]) {
+        await d.engine.syncOnce();
+      }
+
+      for (final d in [phone, desktop, tablet]) {
+        expect(await d.hostCount(), 1, reason: d.id);
+      }
+    });
+
+    test('a row this device no longer knows the age of loses to the '
+        'log', () async {
+      // What a device removed under 1.16 looks like: its rows are there and
+      // their versions are not. Given a clock before the log was read, the
+      // old copy went out as the newest edit of the row.
+      final desktop = await device('desktop');
+      await desktop.addHosts(1);
+      await desktop.joinSync(syncKey, passphrase);
+      final phone = await device('phone');
+      await phone.joinSync(syncKey, passphrase);
+      Future<void> save(String label) => desktop.db.hostsDao.updateHostById(
+        'host-1',
+        HostsCompanion(label: Value(label)),
+      );
+      await desktop.db.hostsDao.insertHost(
+        HostsCompanion.insert(
+          id: 'after-the-ground',
+          workspaceId: 'default',
+          label: 'old',
+          hostname: 'h.example.com',
+          createdAt: DateTime.now(),
+        ),
+      );
+      await save('old');
+      await desktop.engine.syncOnce();
+      await phone.engine.syncOnce();
+
+      await phone.journal.forgetAccount();
+      await desktop.db.hostsDao.updateHostById(
+        'after-the-ground',
+        const HostsCompanion(label: Value('newer')),
+      );
+      await desktop.engine.syncOnce();
+      await phone.joinSync(syncKey, passphrase);
+      await desktop.engine.syncOnce();
+
+      for (final d in [phone, desktop]) {
+        final rows = await d.db.select(d.db.hosts).get();
+        expect(
+          {for (final h in rows) h.id: h.label},
+          {'host-1': 'old', 'after-the-ground': 'newer'},
+          reason: d.id,
+        );
+      }
+    });
+
+    test('a device away past the log\'s retention keeps its newer edits and '
+        'loses what was deleted', () async {
+      final desktop = await device('desktop');
+      await desktop.addHosts(3);
+      await desktop.joinSync(syncKey, passphrase);
+      final phone = await device('phone');
+      await phone.joinSync(syncKey, passphrase);
+
+      await desktop.db.hostsDao.deleteHost('host-1');
+      await desktop.engine.syncOnce();
+      await desktop.refreshGroundForced(syncKey, passphrase);
+      for (final label in ['one', 'two', 'three', 'offline edit']) {
+        await phone.db.hostsDao.updateHostById(
+          'host-2',
+          HostsCompanion(label: Value(label)),
+        );
+      }
+
+      // What an expired cursor does; see `SyncNotifier.syncNow`.
+      await phone.journal.writeJoinState(SyncJoinState.none);
+      await phone.joinSync(syncKey, passphrase);
+      await desktop.engine.syncOnce();
+
+      for (final d in [phone, desktop]) {
+        final rows = await d.db.select(d.db.hosts).get();
+        expect(
+          {for (final h in rows) h.id: h.label},
+          {'host-2': 'offline edit', 'host-3': 'host 3'},
+          reason: d.id,
+        );
+      }
+    });
+
     test('a seeding device refreshes the ground', () async {
       // Otherwise the ground stays the small one, and a third device that
       // joins after the log is pruned starts from two hosts and is not told
@@ -414,7 +547,8 @@ void main() {
       // Far more operations than the ground accounts for. A device restoring
       // it would ask the log for everything since, and the server keeps only
       // ninety days of it.
-      await desktop.journal.acknowledgePull(kSyncGroundStaleOps + 1);
+      final clock = (await desktop.journal.readState()).lastSeenClock;
+      await desktop.journal.acknowledgePull(clock + kSyncGroundStaleOps + 1);
 
       expect(await desktop.refreshGround(syncKey, passphrase), isTrue);
       expect(vault.stored, hasLength(2));

@@ -162,6 +162,10 @@ class SyncNotifier extends _$SyncNotifier {
   /// those rows have left.
   bool _reKeyed = false;
 
+  /// How many the join came across. The pass after it reports them: what the
+  /// join read, that pass is not offered again.
+  int _unreadableInJoin = 0;
+
   /// This build already answered an expired cursor by joining again.
   ///
   /// Once: a ground older than the log's retention expires the cursor again
@@ -483,12 +487,11 @@ class SyncNotifier extends _$SyncNotifier {
         // back believing it had nothing left to send.
         //
         // Its rows went into the log sealed with a key nobody could open, so
-        // as far as the account is concerned they were never sent -- but the
-        // version rows say they were, and the seed step skips exactly those.
-        // Dropping them puts every row this device last wrote back in the
-        // queue, under the account's key this time, and the join ends by
-        // rewriting the ground because it seeded something.
-        await journal.forgetVersionsBy(journal.deviceId);
+        // as far as the account is concerned they were never sent. The join
+        // finds that out: it queues every row the ground does not have and
+        // takes back only those it can read in the log. It reads the log
+        // from the ground on, too: what the other devices sent under the
+        // account's key was unreadable here, and the cursor is past it.
         await journal.writeJoinState(SyncJoinState.none);
 
         _joinStarted = false;
@@ -534,12 +537,13 @@ class SyncNotifier extends _$SyncNotifier {
 
   /// Forgets this device's place in the account's sync, keeping the account.
   ///
-  /// For a device whose cloud backup setup is removed. Its versions, cursors
-  /// and outbox describe a log it is no longer part of -- and after the
-  /// account's encryption is reset, a log that no longer exists. Left in
-  /// place, the device would call itself joined the next time it is added:
-  /// it would never send its rows or start from the new snapshot. Cleared,
-  /// adding it again runs the join, which merges and never replaces.
+  /// For a device whose cloud backup setup is removed. Still calling itself
+  /// joined, it would never send its rows or start from the new snapshot the
+  /// next time it is added -- and after the account's encryption is reset,
+  /// the log it holds a place in no longer exists. Adding it again runs the
+  /// join instead, which starts from the snapshot and keeps whichever of the
+  /// two copies of a row is newer. The versions that say so stay, and so
+  /// does what was never sent.
   Future<void> leaveAccount() async {
     final db = ref.read(appDatabaseProvider);
     final journal = db.syncJournal ?? SyncJournal(db: db, deviceId: 'local');
@@ -548,10 +552,9 @@ class SyncNotifier extends _$SyncNotifier {
       vaultKey: ref.read(vaultKeyServiceProvider).getDek,
     );
 
-    // Behind any pass still running, which would otherwise move a cursor
-    // this is resetting.
+    // Behind any pass still running, which is still sealing with the key.
     await _serial(() async {
-      await journal.forgetAccount();
+      await journal.writeJoinState(SyncJoinState.none);
       await store.forgetSyncKey();
     });
 
@@ -640,6 +643,7 @@ class SyncNotifier extends _$SyncNotifier {
 
         return;
       }
+      _unreadableInJoin = result.unreadable;
 
       if (kDebugMode) {
         debugPrint(
@@ -822,6 +826,8 @@ class SyncNotifier extends _$SyncNotifier {
         final result = pullFirst
             ? await _pullThenPush(engine)
             : await engine.syncOnce();
+        final unreadable = result.unreadable + _unreadableInJoin;
+        _unreadableInJoin = 0;
 
         if (result.pulled > 0) {
           // The operations wrote straight to the database, so every list
@@ -840,11 +846,11 @@ class SyncNotifier extends _$SyncNotifier {
             // counted and dropped: a device whose key does not match the
             // account's syncs forever without ever seeing anything, and this
             // number is the only place that shows.
-            error: result.unreadable > 0
-                ? '${result.unreadable} changes from your other devices could '
-                      'not be read on this device. Its sync key does not match '
-                      'the account. Reopen the app to take the account\'s key '
-                      'from the latest snapshot, or restore a backup here.'
+            error: unreadable > 0
+                ? '$unreadable changes from your other devices could not be '
+                      'read on this device: they were written with a sync key '
+                      'that is not the account\'s. Update ShellVibe on your '
+                      'other devices and open it there to send them again.'
                 : null,
           ),
         );
@@ -989,6 +995,7 @@ class SyncNotifier extends _$SyncNotifier {
     _joinStarted = false;
     _heldByVault = false;
     _reKeyed = false;
+    _unreadableInJoin = 0;
     _rejoinedAfterExpiry = false;
   }
 

@@ -68,6 +68,10 @@ class BackupImportResult {
   /// rather than from the beginning of the log.
   final int? syncClock;
 
+  /// Rows written because the snapshot was newer than what was here. Counted
+  /// only for a sync ground; see `asGround` on the import.
+  final int groundRows;
+
   const BackupImportResult({
     required this.secretsRecovered,
     this.warning,
@@ -78,6 +82,7 @@ class BackupImportResult {
     this.settings,
     this.syncKey,
     this.syncClock,
+    this.groundRows = 0,
   });
 }
 
@@ -352,6 +357,18 @@ class E2EECloudSyncService {
         db,
         payloadMap.keys.toSet(),
       );
+
+      // What rows say that this database cannot show: a reference to a row
+      // that has been deleted, a port forward whose host has. A device that
+      // starts from here has to know the same writes the others do, or it
+      // answers differently when the missing row comes back.
+      final unresolved = await db.syncJournal?.unresolvedRows();
+      if (unresolved != null && unresolved.isNotEmpty) {
+        payloadMap['sync_unresolved'] = {
+          for (final MapEntry(key: type, value: rows) in unresolved.entries)
+            if (payloadMap.containsKey(type)) type: rows,
+        };
+      }
     }
 
     if (scope.contains(BackupCategory.settings) && settings != null) {
@@ -411,6 +428,13 @@ class E2EECloudSyncService {
   /// row the restore overwrote kept the version of what it replaced -- the
   /// same version holding different contents on different devices. A ground
   /// leaves it off: joining sends this device's own rows on its own terms.
+  ///
+  /// [asGround] is for a sync ground, which is merged rather than restored:
+  /// every row is settled by the version the snapshot recorded for it, the
+  /// way the log would settle it. A row that is newer here stays, one the
+  /// snapshot knows to be deleted since goes, and what this device holds that
+  /// the account may not is queued to be sent. A restore the user asked for
+  /// overwrites instead, whatever its age: going back is the point of it.
   Future<BackupImportResult> importEncryptedBackup({
     required String backupPackageJson,
     required AppDatabase db,
@@ -420,6 +444,7 @@ class E2EECloudSyncService {
     String snapshotDeviceId = '',
     BackupScope allowed = BackupScope.full,
     bool recordAsChange = false,
+    bool asGround = false,
   }) async {
     final opened = await _envelope.open(
       envelopeJson: backupPackageJson,
@@ -437,6 +462,7 @@ class E2EECloudSyncService {
     final localDek = backupDek == null ? null : await vaultKeyService.getDek();
 
     final repairs = _RepairCounters();
+    var groundRows = 0;
 
     await db.transaction(() async {
       // Two tables in this payload reference themselves: `hosts.jump_host_id`
@@ -478,6 +504,16 @@ class E2EECloudSyncService {
           }
         }
       }
+
+      final versions = _readRowVersions(data['sync_versions']);
+      final ground = asGround && journal != null && syncClock != null
+          ? await _GroundMerge.begin(
+              journal,
+              data,
+              versions: versions,
+              fallback: (clock: syncClock, deviceId: snapshotDeviceId),
+            )
+          : null;
 
       // 1. Workspaces
       if (data['workspaces'] is List) {
@@ -900,6 +936,7 @@ class E2EECloudSyncService {
         column: 'runbook_id',
         syncClock: syncClock,
         record: record,
+        ground: ground,
       );
 
       // 10. Templates
@@ -991,6 +1028,7 @@ class E2EECloudSyncService {
         column: 'template_id',
         syncClock: syncClock,
         record: record,
+        ground: ground,
       );
 
       // 12. Bookmarks
@@ -1064,7 +1102,6 @@ class E2EECloudSyncService {
       // a build that did not record them, or a row that never had one, stands
       // at the snapshot clock.
       if (journal != null && syncClock != null) {
-        final versions = _readRowVersions(data['sync_versions']);
         for (final type in SyncRowCodec.syncableTypes) {
           final items = data[type];
           if (items is! List) continue;
@@ -1073,7 +1110,8 @@ class E2EECloudSyncService {
 
           for (final item in items) {
             final id = item is Map ? item['id'] as String? : null;
-            if (id == null || !present.contains(id)) continue;
+            if (id == null) continue;
+            if (!present.contains(id) && ground == null) continue;
 
             final row =
                 versions[type]?[id] ??
@@ -1113,8 +1151,26 @@ class E2EECloudSyncService {
               logicalClock: row.clock,
               deviceId: row.deviceId,
             );
+
+            if (ground != null) {
+              // What the row could not be written with, or the row itself:
+              // its target was deleted here since the ground was taken.
+              final said = Map<String, dynamic>.of(
+                item as Map<String, dynamic>,
+              );
+              if (present.contains(id)) {
+                groundRows++;
+              } else {
+                await _rewrapSecrets(type, said, backupDek, localDek);
+              }
+              await journal.settle(type, id, said);
+            }
           }
         }
+
+        await ground?.finish(
+          rewrap: (type, row) => _rewrapSecrets(type, row, backupDek, localDek),
+        );
 
         // Never backwards. Restoring an older revision on purpose must not
         // rewind the cursor past operations this device has already applied
@@ -1171,6 +1227,7 @@ class E2EECloudSyncService {
         settings: settings,
         syncKey: opened.syncKey,
         syncClock: data['sync_clock'] as int?,
+        groundRows: groundRows,
       );
     }
 
@@ -1183,6 +1240,7 @@ class E2EECloudSyncService {
       settings: settings,
       syncKey: opened.syncKey,
       syncClock: data['sync_clock'] as int?,
+      groundRows: groundRows,
     );
   }
 
@@ -1198,6 +1256,11 @@ class E2EECloudSyncService {
   /// A child this device changed later stays: one still waiting to be sent,
   /// or one standing at a clock past the snapshot's. With [record] the delete
   /// is journalled like any other.
+  ///
+  /// With [ground] it goes only when the snapshot's copy of its parent is the
+  /// newer one and was written after it, and its version goes too: if the
+  /// snapshot was merely taken before the child reached the account, the log
+  /// brings it back.
   Future<void> _dropUnlistedChildren(
     AppDatabase db,
     Map<String, dynamic> data, {
@@ -1206,6 +1269,7 @@ class E2EECloudSyncService {
     required String column,
     required int? syncClock,
     required bool record,
+    required _GroundMerge? ground,
   }) async {
     final parentItems = data[parents];
     final childItems = data[children];
@@ -1228,8 +1292,11 @@ class E2EECloudSyncService {
           )
           .get();
 
+      final cutoff = ground?.versionOf(parents, parentId).clock ?? syncClock;
+
       for (final id in rows.map((r) => r.read<String>('id'))) {
         if (listed.contains(id)) continue;
+        if (ground?.knows(children, id) ?? false) continue;
 
         if (journal != null) {
           final pending = await journal.pendingFor(
@@ -1242,11 +1309,12 @@ class E2EECloudSyncService {
             entityType: children,
             entityId: id,
           );
-          if (syncClock != null &&
+          if (cutoff != null &&
               version != null &&
-              version.logicalClock > syncClock) {
+              version.logicalClock > cutoff) {
             continue;
           }
+          if (ground != null) await journal.forgetVersion(children, id);
         }
 
         if (record) {
@@ -1342,6 +1410,23 @@ class E2EECloudSyncService {
     return versions;
   }
 
+  /// [_rewrapSecret] for every secret column of [row], in place.
+  Future<void> _rewrapSecrets(
+    String entityType,
+    Map<String, dynamic> row,
+    SecretKey? backupDek,
+    SecretKey? localDek,
+  ) async {
+    for (final column
+        in SyncRowCodec.secretColumns[entityType] ?? const <String>[]) {
+      row[column] = await _rewrapSecret(
+        row[column] as String?,
+        backupDek,
+        localDek,
+      );
+    }
+  }
+
   /// Puts an unsent change back over the row a restore just wrote.
   Future<void> _reapplyPending(AppDatabase db, PendingOperation local) async {
     if (local.operation == 'delete') {
@@ -1402,5 +1487,179 @@ class E2EECloudSyncService {
       return ciphertext;
     }
     return _cryptoEngine.encrypt(plaintext: plaintext, secretKey: localDek);
+  }
+}
+
+typedef _RowVersion = ({int clock, String deviceId});
+
+/// Settles a sync ground against what this device holds, row by row.
+///
+/// [begin] runs before anything is written and [finish] after, in the
+/// import's transaction. In between the import works on a payload that holds
+/// only the rows it should write.
+final class _GroundMerge {
+  _GroundMerge._(this._journal, this._versions, this._fallback, this._kept);
+
+  final SyncJournal _journal;
+  final Map<String, Map<String, _RowVersion>> _versions;
+
+  /// Where a row stands that the snapshot recorded no version for.
+  final _RowVersion _fallback;
+
+  /// Rows the writer of the snapshot could not show in full, by type and id.
+  final Map<String, Map<String, dynamic>> _kept;
+
+  /// Ids the snapshot lists, by type.
+  final Map<String, Set<String>> _listed = {};
+
+  /// Rows here that are newer than the snapshot's.
+  final List<(String, String)> _newer = [];
+
+  _RowVersion versionOf(String type, String id) =>
+      _versions[type]?[id] ?? _fallback;
+
+  /// Whether the snapshot says anything about the row, a delete included.
+  bool knows(String type, String id) =>
+      (_listed[type]?.contains(id) ?? false) ||
+      (_versions[type]?.containsKey(id) ?? false) ||
+      (_kept[type]?.containsKey(id) ?? false);
+
+  static Future<_GroundMerge> begin(
+    SyncJournal journal,
+    Map<String, dynamic> data, {
+    required Map<String, Map<String, _RowVersion>> versions,
+    required _RowVersion fallback,
+  }) async {
+    final merge = _GroundMerge._(journal, versions, fallback, {
+      if (data['sync_unresolved'] case final Map<String, dynamic> kept)
+        for (final MapEntry(key: type, value: rows) in kept.entries)
+          if (rows is Map<String, dynamic>) type: rows,
+    });
+
+    for (final type in SyncRowCodec.syncableTypes) {
+      final items = data[type];
+      if (items is! List) continue;
+
+      final listed = merge._listed[type] = {};
+      final wanted = <Object?>[];
+      for (final item in items) {
+        final id = item is Map ? item['id'] : null;
+        if (id is! String) continue;
+        listed.add(id);
+        if (!await merge._holds(type, id)) wanted.add(item);
+      }
+      data[type] = wanted;
+    }
+
+    // What the snapshot has a version for and no row was deleted, by the
+    // account's telling. Recorded even when there is nothing here to delete:
+    // without it, an edit made elsewhere before the delete and sent after it
+    // brought the row back on this device alone.
+    for (final type in SyncRowCodec.syncableTypes) {
+      for (final MapEntry(key: id, value: version)
+          in (versions[type] ?? const <String, _RowVersion>{}).entries) {
+        if (merge._listed[type]?.contains(id) ?? true) continue;
+        if (merge._kept[type]?.containsKey(id) ?? false) continue;
+        if (await merge._holds(type, id, isDelete: true)) continue;
+
+        final held = await journal.versionFor(entityType: type, entityId: id);
+        // A row that never took part in sync is this device's to contribute.
+        if (held == null && await journal.currentRow(type, id) != null) {
+          continue;
+        }
+        await journal.applyDelete(type, id);
+        await merge._stamp(type, id, version);
+      }
+    }
+
+    return merge;
+  }
+
+  /// Whether this device holds the snapshot's write of the row or a later
+  /// one. A later one is noted, to be offered to the account.
+  Future<bool> _holds(String type, String id, {bool isDelete = false}) async {
+    final version = versionOf(type, id);
+    if (!await _journal.covers(
+      entityType: type,
+      entityId: id,
+      clock: version.clock,
+      deviceId: version.deviceId,
+      isDelete: isDelete,
+    )) {
+      return false;
+    }
+
+    final held = await _journal.versionFor(entityType: type, entityId: id);
+    if (held?.logicalClock != version.clock ||
+        held?.deviceId != version.deviceId) {
+      _newer.add((type, id));
+    }
+
+    return true;
+  }
+
+  Future<void> _stamp(String type, String id, _RowVersion version) async {
+    final lost = await _journal.pendingFor(entityType: type, entityId: id);
+    if (lost != null) await _journal.discardPending(lost);
+
+    await _journal.setVersion(
+      entityType: type,
+      entityId: id,
+      logicalClock: version.clock,
+      deviceId: version.deviceId,
+    );
+  }
+
+  Future<void> finish({
+    required Future<void> Function(String type, Map<String, dynamic> row)
+    rewrap,
+  }) async {
+    for (final MapEntry(key: type, value: rows) in _kept.entries) {
+      if (!SyncRowCodec.syncableTypes.contains(type)) continue;
+
+      for (final MapEntry(key: id, value: body) in rows.entries) {
+        if (body is! Map<String, dynamic>) continue;
+
+        final version = versionOf(type, id);
+        if (body['id'] == null) {
+          // A row the import wrote, less the references the writer was
+          // missing. Only if it is the writer's copy that stands here.
+          final held = await _journal.versionFor(
+            entityType: type,
+            entityId: id,
+          );
+          final row = await _journal.currentRow(type, id);
+          if (row == null ||
+              held?.logicalClock != version.clock ||
+              held?.deviceId != version.deviceId) {
+            continue;
+          }
+          await _journal.settle(type, id, {...row, ...body});
+        } else if (!await _holds(type, id)) {
+          final row = Map<String, dynamic>.of(body);
+          await rewrap(type, row);
+          await _stamp(type, id, version);
+          await SyncRowWriter.write(_journal.db, type, row);
+          await _journal.settle(type, id, row);
+        }
+      }
+    }
+    await _journal.clearDanglingSelfReferences();
+    await _journal.writeUnresolved();
+
+    // What the account may not have: changed here after the snapshot was
+    // taken, or never mentioned in it. Most of it is in the log, and pulling
+    // that is what takes it off the queue again.
+    for (final (type, id) in _newer) {
+      await _journal.offer(entityType: type, entityId: id);
+    }
+    for (final type in SyncRowCodec.syncableTypes) {
+      if (!_listed.containsKey(type)) continue;
+      for (final id in await _journal.heldIds(type)) {
+        if (!knows(type, id)) {
+          await _journal.offer(entityType: type, entityId: id);
+        }
+      }
+    }
   }
 }

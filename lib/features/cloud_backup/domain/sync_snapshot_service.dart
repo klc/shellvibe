@@ -351,9 +351,11 @@ final class SyncSnapshotService {
 
   /// Applies [ground] to [db].
   ///
-  /// Merges: the importer upserts and never deletes, so the rows this device
-  /// already holds survive a ground that does not mention them. That is what
-  /// makes the order two devices switch sync on in stop mattering.
+  /// Merges: rows this device already holds survive a ground that does not
+  /// mention them, and so does an edit newer than the ground's. That is what
+  /// makes the order two devices switch sync on in stop mattering. A row goes
+  /// only when the ground records that it was deleted after its last change
+  /// here.
   Future<BackupImportResult> apply({
     required AppDatabase db,
     required SyncGround ground,
@@ -367,6 +369,7 @@ final class SyncSnapshotService {
       accountKey: accountKey,
       snapshotDeviceId: ground.deviceId,
       allowed: BackupScope.syncGround,
+      asGround: true,
     );
 
     // This device now stands on this ground, so staleness is measured from
