@@ -3,6 +3,7 @@ import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:shellvibe/app/widgets/shellvibe_ui.dart';
 
 import '../../../../app/widgets/adaptive_modal.dart';
+import '../../../../app/widgets/unsaved_changes_guard.dart';
 import '../../domain/models/snippet_model.dart';
 import '../../domain/models/variable_declaration.dart';
 import '../../domain/services/snippet_variable_parser.dart';
@@ -57,6 +58,14 @@ class _SnippetFormDialogState extends State<SnippetFormDialog> {
     super.dispose();
   }
 
+  bool _hasChanges() {
+    final snippet = widget.snippet;
+    return _titleController.text != (snippet?.title ?? '') ||
+        _codeController.text != (snippet?.code ?? '') ||
+        _tagsController.text != (snippet?.tags.join(', ') ?? '') ||
+        _declarations != (snippet?.variables ?? const []);
+  }
+
   void _insertVariablePlaceholder() {
     final text = _codeController.text;
     final selection = _codeController.selection;
@@ -70,7 +79,10 @@ class _SnippetFormDialogState extends State<SnippetFormDialog> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      UnsavedChangesGuard(hasChanges: _hasChanges, child: _dialog(context));
+
+  Widget _dialog(BuildContext context) {
     final isEditing = widget.snippet != null;
 
     return ShadDialog(

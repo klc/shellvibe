@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
@@ -6,6 +7,7 @@ import 'package:uuid/uuid.dart';
 
 import '../../../../app/theme/shellvibe_tokens.dart';
 import '../../../../app/widgets/adaptive_modal.dart';
+import '../../../../app/widgets/unsaved_changes_guard.dart';
 import '../../domain/models/runbook_model.dart';
 import '../../domain/models/runbook_step_model.dart';
 import '../../domain/models/snippet_model.dart';
@@ -80,6 +82,16 @@ class _RunbookEditorDialogState extends ConsumerState<RunbookEditorDialog> {
       _steps.addAll(widget.runbook!.steps);
       _declarations = widget.runbook!.variables;
     }
+  }
+
+  bool _hasChanges() {
+    final runbook = widget.runbook;
+    return _titleController.text != (runbook?.title ?? '') ||
+        _descriptionController.text != (runbook?.description ?? '') ||
+        _tagsController.text != (runbook?.tags.join(', ') ?? '') ||
+        // By identity: an edit always replaces the step.
+        !listEquals(_steps, runbook?.steps ?? const []) ||
+        _declarations != (runbook?.variables ?? const []);
   }
 
   @override
@@ -218,7 +230,10 @@ class _RunbookEditorDialogState extends ConsumerState<RunbookEditorDialog> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) =>
+      UnsavedChangesGuard(hasChanges: _hasChanges, child: _dialog(context));
+
+  Widget _dialog(BuildContext context) {
     final isEditing = widget.runbook != null;
     final tokens = ShellVibeTokens.resolve(context);
     // Watched, so a snippet step shows its code once the snippets have loaded.

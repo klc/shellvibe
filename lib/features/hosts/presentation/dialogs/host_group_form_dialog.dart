@@ -4,6 +4,7 @@ import 'package:shadcn_ui/shadcn_ui.dart';
 
 import '../../../../app/widgets/adaptive_modal.dart';
 import '../../../../app/widgets/shellvibe_ui.dart';
+import '../../../../app/widgets/unsaved_changes_guard.dart';
 import '../../../workspaces/presentation/providers/workspace_provider.dart';
 import '../../domain/models/host_group_model.dart';
 import '../notifiers/host_groups_notifier.dart';
@@ -40,6 +41,10 @@ class _HostGroupFormDialogState extends ConsumerState<HostGroupFormDialog> {
     _colorTagController.dispose();
     super.dispose();
   }
+
+  bool _hasChanges() =>
+      _nameController.text != (widget.initialGroup?.name ?? '') ||
+      _colorTagController.text != (widget.initialGroup?.colorTag ?? '');
 
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
@@ -88,7 +93,13 @@ class _HostGroupFormDialogState extends ConsumerState<HostGroupFormDialog> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => UnsavedChangesGuard(
+    hasChanges: _hasChanges,
+    busy: _isLoading,
+    child: _dialog(context),
+  );
+
+  Widget _dialog(BuildContext context) {
     final isEditing = widget.initialGroup != null;
 
     return ShadDialog(

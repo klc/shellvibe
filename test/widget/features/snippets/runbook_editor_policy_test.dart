@@ -1,6 +1,7 @@
 import 'package:drift/drift.dart' show Value;
 import 'package:drift/native.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
@@ -194,6 +195,56 @@ void main() {
     expect(saved!.steps[1].command, 'Check it\nthen go on!');
     expect(saved!.variables.single.defaultValue, 'a\nb!');
     expect(saved!.variables.single.description, 'one\ntwo!');
+  });
+
+  group('leaving with unsaved changes', () {
+    final saveButton = find.byKey(const Key('runbook_save_button'));
+
+    Future<void> edit(WidgetTester tester) async {
+      await open(tester, runbook: _runbook([_step('s1', 1, 'uptime')]));
+      await tester.enterText(
+        find.byKey(const ValueKey('step_command_s1')),
+        'uptime -p',
+      );
+      await tester.pumpAndSettle();
+    }
+
+    for (final (name, leave) in <(String, Future<void> Function(WidgetTester))>[
+      ('a click outside', (tester) => tester.tapAt(const Offset(5, 5))),
+      ('Escape', (tester) => tester.sendKeyEvent(LogicalKeyboardKey.escape)),
+      ('back', (tester) => tester.binding.handlePopRoute()),
+    ]) {
+      testWidgets('$name asks first', (tester) async {
+        await edit(tester);
+        await leave(tester);
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('discard_changes_button')), findsOneWidget);
+
+        await tester.tap(find.text('Keep editing'));
+        await tester.pumpAndSettle();
+        expect(saveButton, findsOneWidget);
+        await save(tester);
+        expect(saved!.steps.single.command, 'uptime -p');
+      });
+    }
+
+    testWidgets('discarding closes the editor', (tester) async {
+      await edit(tester);
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('discard_changes_button')));
+      await tester.pumpAndSettle();
+      expect(saveButton, findsNothing);
+      expect(saved, isNull);
+    });
+
+    testWidgets('nothing is asked when nothing changed', (tester) async {
+      await open(tester, runbook: _runbook([_step('s1', 1, 'uptime')]));
+      await tester.tapAt(const Offset(5, 5));
+      await tester.pumpAndSettle();
+      expect(saveButton, findsNothing);
+      expect(find.byKey(const Key('discard_changes_button')), findsNothing);
+    });
   });
 
   testWidgets('retries outside 0-5 are rejected inline', (tester) async {

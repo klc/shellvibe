@@ -1,9 +1,11 @@
 import 'package:dartssh2/dartssh2.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:shellvibe/app/theme/shellvibe_tokens.dart';
 import 'package:shellvibe/app/widgets/shellvibe_ui.dart';
+import 'package:shellvibe/app/widgets/unsaved_changes_guard.dart';
 import 'package:shellvibe/core/network/ssh_session_manager.dart';
 import 'package:shellvibe/core/utils/platform_capabilities.dart';
 import 'package:shellvibe/features/vault/presentation/notifiers/identities_notifier.dart';
@@ -58,6 +60,7 @@ class _HostFormDialogState extends ConsumerState<HostFormDialog> {
   String? _selectedStartupSnippetId;
   late bool _mcpVisible;
   late McpAccessMode _mcpMaxMode;
+  late final List<Object?> _initialFields;
   bool _isLoading = false;
   bool _testing = false;
 
@@ -103,7 +106,26 @@ class _HostFormDialogState extends ConsumerState<HostFormDialog> {
     _selectedStartupSnippetId = init?.startupSnippetId;
     _mcpVisible = init?.mcpVisible ?? true;
     _mcpMaxMode = McpAccessMode.fromName(init?.mcpMaxMode ?? 'guarded');
+    _initialFields = _fields();
   }
+
+  /// Everything the form edits, to tell whether it was touched.
+  List<Object?> _fields() => [
+    _labelController.text,
+    _hostnameController.text,
+    _usernameController.text,
+    _portController.text,
+    _colorTagController.text,
+    _moshServerPathController.text,
+    _moshPortRangeController.text,
+    _protocol,
+    (_selectedGroupIds.toList()..sort()).join(','),
+    _selectedIdentityId,
+    _selectedJumpHostId,
+    _selectedStartupSnippetId,
+    _mcpVisible,
+    _mcpMaxMode,
+  ];
 
   @override
   void dispose() {
@@ -339,7 +361,13 @@ class _HostFormDialogState extends ConsumerState<HostFormDialog> {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => UnsavedChangesGuard(
+    hasChanges: () => !listEquals(_fields(), _initialFields),
+    busy: _isLoading,
+    child: _dialog(context),
+  );
+
+  Widget _dialog(BuildContext context) {
     final isEditing = widget.isEditing;
     final groupsAsync = ref.watch(hostGroupsProvider);
     final identitiesAsync = ref.watch(identitiesProvider);
