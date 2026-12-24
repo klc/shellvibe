@@ -67,6 +67,9 @@ class _Server {
   Completer<void> firstChunk = Completer<void>();
 
   final clients = <_FakeSftp>[];
+
+  /// Permission bits every remote path reports.
+  int fileMode = 0x1A4;
 }
 
 class _Manager implements SSHSessionManager {
@@ -148,7 +151,7 @@ class _FakeSftp implements SftpClient {
     };
     return SftpFileAttrs(
       size: type == FileSystemEntityType.file ? File(path).lengthSync() : 0,
-      mode: SftpFileMode.value(bits | 0x1A4),
+      mode: SftpFileMode.value(bits | server.fileMode),
     );
   }
 
@@ -676,6 +679,66 @@ void main() {
     expect(File(local).readAsStringSync(), 'old');
     expect(await rows(), [('download_file', 'denied', 'destructive_fs')]);
   });
+
+  group('a file that appears while the user is being asked is kept', () {
+    for (final upload in [false, true]) {
+      test(upload ? 'on the server' : 'on this computer', () async {
+        await insertHost();
+        await grant(McpAccessMode.guarded);
+        final local = p.join(localDir, 'a.bin');
+        final remote = p.join(remoteDir, 'a.bin');
+        File(upload ? local : remote).writeAsBytesSync(content);
+        final destination = File(upload ? remote : local);
+
+        final future = expectLater(
+          run(upload, local, remote),
+          throwsCode(McpErrorCode.destinationExists),
+        );
+        while (approvals.currentCommands.isEmpty) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        destination.writeAsStringSync('mine');
+        await answerNext(approve: true);
+        await future;
+
+        expect(destination.readAsStringSync(), 'mine');
+        expect(leftovers(localDir), isEmpty);
+        expect(leftovers(remoteDir), isEmpty);
+      });
+    }
+  });
+
+  group('a download is not readable by more people than', () {
+    int mode(String path) => File(path).statSync().mode & 0x1FF;
+
+    test('the file it replaces', () async {
+      await insertHost();
+      await grant(McpAccessMode.autonomous);
+      final local = p.join(localDir, 'a.sh');
+      final remote = p.join(remoteDir, 'a.sh');
+      File(remote).writeAsBytesSync(content);
+      for (final octal in ['600', '755']) {
+        File(local).writeAsStringSync('old');
+        Process.runSync('chmod', [octal, local]);
+
+        final future = run(false, local, remote, overwrite: true);
+        await answerNext(approve: true);
+        await future;
+        expect(mode(local).toRadixString(8), octal);
+      }
+    });
+
+    test('the server file it is a copy of', () async {
+      await insertHost();
+      await grant(McpAccessMode.autonomous);
+      final remote = p.join(remoteDir, 'dump.sql');
+      File(remote).writeAsBytesSync(content);
+      server.fileMode = 0x180; // 0600
+
+      await run(false, p.join(localDir, 'dump.sql'), remote);
+      expect(mode(p.join(localDir, 'dump.sql')), 0x180);
+    });
+  }, skip: Platform.isWindows ? 'POSIX modes only' : null);
 
   group('failures leave no partial file', () {
     test('download failing midway keeps the old local file', () async {
