@@ -13,10 +13,17 @@ import '../../domain/models/mcp_enums.dart';
 /// always evaluated against a caller-supplied `now` rather than an internal
 /// `DateTime.now()` call, so the time-dependent branches here can be
 /// exercised deterministically in tests.
+///
+/// "This session" grants are kept in memory, not in the table. The table
+/// holds one row per (client, host) while every agent window shares one
+/// client, so there one window's answer, a refusal included, would replace
+/// another window's grant. No connection outlives the process anyway.
 class McpGrantRepository {
   final McpDao dao;
 
-  const McpGrantRepository(this.dao);
+  final List<McpHostGrant> _sessionGrants = [];
+
+  McpGrantRepository(this.dao);
 
   /// `mode` value of a cooldown-only placeholder row written by
   /// [denyWithCooldown] for a pair that was never granted. Not an
@@ -35,24 +42,28 @@ class McpGrantRepository {
   ///
   /// With [connectionScopeId], a "this session" grant made under another
   /// connection does not count: every agent window shares one client, and
-  /// one window's session grant is not another's.
+  /// one window's session grant is not another's. The connection's own one
+  /// wins over a lasting grant on the same host: it is the later answer.
   Future<McpAccessMode?> effectiveMode(
     String clientId,
     String hostId, {
     String? connectionScopeId,
     DateTime? now,
   }) async {
-    final grant = await dao.findGrant(clientId, hostId);
-    if (grant == null ||
-        !_isLive(grant, now ?? DateTime.now().toUtc()) ||
-        !_inScope(grant, connectionScopeId)) {
-      return null;
+    final grants = await activeGrantsForClient(
+      clientId,
+      connectionScopeId: connectionScopeId,
+      now: now,
+    );
+    for (final grant in grants) {
+      if (grant.hostId == hostId) return McpAccessMode.fromName(grant.mode);
     }
-    return McpAccessMode.fromName(grant.mode);
+    return null;
   }
 
-  /// Every grant a client currently holds, filtered exactly as
-  /// [effectiveMode] filters a single pair.
+  /// The grant a client currently holds on each host, filtered exactly as
+  /// [effectiveMode] filters a single pair. Without [connectionScopeId], the
+  /// furthest-reaching one any of its connections holds.
   Future<List<McpHostGrant>> activeGrantsForClient(
     String clientId, {
     String? connectionScopeId,
@@ -60,9 +71,25 @@ class McpGrantRepository {
   }) async {
     final at = now ?? DateTime.now().toUtc();
     final grants = await dao.getGrantsForClient(clientId);
-    return grants
-        .where((g) => _isLive(g, at) && _inScope(g, connectionScopeId))
-        .toList();
+    final byHost = {
+      for (final g in grants)
+        if (_isLive(g, at) && _inScope(g, connectionScopeId)) g.hostId: g,
+    };
+    for (final g in _sessionGrants) {
+      if (g.clientId != clientId ||
+          !_isLive(g, at) ||
+          !_inScope(g, connectionScopeId)) {
+        continue;
+      }
+      final held = byHost[g.hostId];
+      if (connectionScopeId != null ||
+          held == null ||
+          McpAccessMode.fromName(g.mode).index >
+              McpAccessMode.fromName(held.mode).index) {
+        byHost[g.hostId] = g;
+      }
+    }
+    return byHost.values.toList();
   }
 
   static bool _inScope(McpHostGrant grant, String? connectionScopeId) =>
@@ -85,7 +112,8 @@ class McpGrantRepository {
       (grant.expiresAt == null || grant.expiresAt!.isAfter(at)) &&
       (grant.cooldownUntil == null || !grant.cooldownUntil!.isAfter(at));
 
-  /// Grants or updates (client, host) access.
+  /// Grants or updates (client, host) access, for one connection only when
+  /// [connectionScopeId] is given.
   ///
   /// Looks up any existing row for this pair first so a re-approval reuses
   /// its id instead of piling up duplicate grant rows for the same pair —
@@ -101,6 +129,25 @@ class McpGrantRepository {
     DateTime? expiresAt,
     String? connectionScopeId,
   }) async {
+    if (connectionScopeId != null) {
+      endSessionGrant(
+        clientId: clientId,
+        hostId: hostId,
+        connectionScopeId: connectionScopeId,
+      );
+      _sessionGrants.add(
+        McpHostGrant(
+          id: const Uuid().v4(),
+          clientId: clientId,
+          hostId: hostId,
+          mode: mode.name,
+          grantedAt: DateTime.now().toUtc(),
+          expiresAt: expiresAt,
+          connectionScopeId: connectionScopeId,
+        ),
+      );
+      return;
+    }
     final existing = await dao.findGrant(clientId, hostId);
     await dao.upsertGrant(
       McpHostGrantsCompanion.insert(
@@ -110,11 +157,23 @@ class McpGrantRepository {
         mode: mode.name,
         grantedAt: DateTime.now().toUtc(),
         expiresAt: Value(expiresAt),
-        connectionScopeId: Value(connectionScopeId),
+        connectionScopeId: const Value(null),
         cooldownUntil: const Value(null),
       ),
     );
   }
+
+  /// Drops the "this session" grant one connection holds on [hostId].
+  void endSessionGrant({
+    required String clientId,
+    required String hostId,
+    required String connectionScopeId,
+  }) => _sessionGrants.removeWhere(
+    (g) =>
+        g.clientId == clientId &&
+        g.hostId == hostId &&
+        g.connectionScopeId == connectionScopeId,
+  );
 
   /// Marks (client, host) as refused until [cooldown] has passed.
   ///
@@ -149,11 +208,14 @@ class McpGrantRepository {
     }
   }
 
-  /// Revokes one (client, host) grant, if it exists.
+  /// Revokes (client, host) access, in every connection.
   Future<void> revoke({
     required String clientId,
     required String hostId,
   }) async {
+    _sessionGrants.removeWhere(
+      (g) => g.clientId == clientId && g.hostId == hostId,
+    );
     final existing = await dao.findGrant(clientId, hostId);
     if (existing != null) {
       await dao.deleteGrant(existing.id);
@@ -162,18 +224,27 @@ class McpGrantRepository {
 
   /// Revokes every grant a client holds, e.g. when the client itself is
   /// deleted.
-  Future<void> revokeAllForClient(String clientId) =>
-      dao.deleteGrantsForClient(clientId);
+  Future<void> revokeAllForClient(String clientId) {
+    _sessionGrants.removeWhere((g) => g.clientId == clientId);
+    return dao.deleteGrantsForClient(clientId);
+  }
 
   /// Drops every "this session" grant scoped to a dropped MCP connection.
-  Future<void> revokeByConnectionScope(String connectionScopeId) =>
-      dao.deleteGrantsByConnectionScope(connectionScopeId);
+  void revokeByConnectionScope(String connectionScopeId) => _sessionGrants
+      .removeWhere((g) => g.connectionScopeId == connectionScopeId);
 
   /// Drops every "this session" grant, whichever connection it belonged to.
   /// Used when the server starts: no connection from before it is still open.
-  Future<void> revokeSessionScoped() => dao.deleteSessionGrants();
+  /// The table is swept too, for rows an older version stored there.
+  Future<void> revokeSessionScoped() {
+    _sessionGrants.clear();
+    return dao.deleteSessionGrants();
+  }
 
   /// The panic button: drops every grant for every client on every host.
   /// Deliberately unconditional — no dialog, no partial revoke.
-  Future<void> revokeEverything() => dao.deleteAllGrants();
+  Future<void> revokeEverything() {
+    _sessionGrants.clear();
+    return dao.deleteAllGrants();
+  }
 }
