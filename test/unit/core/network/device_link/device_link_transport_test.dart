@@ -127,6 +127,28 @@ void main() {
     timeout: const Timeout(_timeout),
   );
 
+  test('a phone whose clock is ahead can still use a code', () async {
+    final issued = await server.createPairingPayload(
+      addresses: const ['127.0.0.1'],
+    );
+    final connection = await DeviceLinkClient(connectionTimeout: _timeout)
+        .connectToQrPayload(
+          DeviceLinkQrPayload(
+            version: issued.version,
+            host: issued.host,
+            addresses: issued.addresses,
+            mdns: issued.mdns,
+            port: issued.port,
+            spki: issued.spki,
+            token: issued.token,
+            expiresAt: DateTime.now().toUtc().subtract(
+              const Duration(minutes: 5),
+            ),
+          ),
+        );
+    await connection.close();
+  });
+
   test('rejects a wrong SPKI pin against the live server', () async {
     expect(
       () => DeviceLinkClient(connectionTimeout: _timeout).connect([
