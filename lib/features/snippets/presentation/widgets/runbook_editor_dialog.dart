@@ -270,6 +270,7 @@ class _RunbookEditorDialogState extends ConsumerState<RunbookEditorDialog> {
                   ShadInputFormField(
                     key: const Key('runbook_desc_field'),
                     controller: _descriptionController,
+                    maxLines: null,
                     label: const Text('Description (optional)'),
                   ),
                   const SizedBox(height: 12),
@@ -448,6 +449,9 @@ class _RunbookEditorDialogState extends ConsumerState<RunbookEditorDialog> {
             switch (step.kind) {
               StepKind.command => ShadInputFormField(
                 key: ValueKey('step_command_${step.id}'),
+                // A one-line field would drop the line breaks of a command
+                // that has them at the first key typed.
+                maxLines: null,
                 initialValue: step.command,
                 label: const Text('Command'),
                 placeholder: const Text('docker-compose pull'),
@@ -460,6 +464,7 @@ class _RunbookEditorDialogState extends ConsumerState<RunbookEditorDialog> {
               ),
               StepKind.approval => ShadInputFormField(
                 key: ValueKey('step_message_${step.id}'),
+                maxLines: null,
                 initialValue: step.command,
                 label: const Text('Message'),
                 placeholder: const Text('Check the dashboards, then continue'),
@@ -568,6 +573,7 @@ class _RunbookEditorDialogState extends ConsumerState<RunbookEditorDialog> {
             Expanded(
               child: ShadInputFormField(
                 key: ValueKey('step_pattern_${step.id}'),
+                maxLines: maxLinesFor(step.expectedOutputPattern),
                 initialValue: step.expectedOutputPattern ?? '',
                 label: const Text('Output Regex / String'),
                 validator: (val) {

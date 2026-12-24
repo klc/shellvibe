@@ -7,6 +7,7 @@ import 'package:shadcn_ui/shadcn_ui.dart';
 
 import 'package:shellvibe/features/snippets/domain/models/runbook_model.dart';
 import 'package:shellvibe/features/snippets/domain/models/runbook_step_model.dart';
+import 'package:shellvibe/features/snippets/domain/models/variable_declaration.dart';
 import 'package:shellvibe/features/snippets/presentation/widgets/runbook_editor_dialog.dart';
 import 'package:shellvibe/shared/database/app_database.dart';
 import 'package:shellvibe/shared/providers/database_providers.dart';
@@ -120,6 +121,79 @@ void main() {
     expect(step.onFailure, StepFailurePolicy.continueRun);
     expect(saved!.defaultHostIds, ['h1']);
     expect(saved!.tags, ['ops']);
+  });
+
+  /// Types [suffix] at the end of [field], through the platform's own path:
+  /// a one-line field drops the line breaks right there.
+  Future<void> typeAtEnd(
+    WidgetTester tester,
+    Finder field,
+    String suffix,
+  ) async {
+    await tester.showKeyboard(field);
+    final text = '${tester.testTextInput.editingState!['text']}$suffix';
+    tester.testTextInput.updateEditingValue(
+      TextEditingValue(
+        text: text,
+        selection: TextSelection.collapsed(offset: text.length),
+      ),
+    );
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('editing text with several lines keeps them apart', (
+    tester,
+  ) async {
+    await open(
+      tester,
+      runbook: RunbookModel(
+        id: 'rb',
+        workspaceId: 'default',
+        title: 'Deploy',
+        description: 'First line\nsecond line',
+        createdAt: DateTime(2026),
+        variables: const [
+          VariableDeclaration(
+            name: 'x',
+            description: 'one\ntwo',
+            defaultValue: 'a\nb',
+          ),
+        ],
+        steps: [
+          _step(
+            's1',
+            1,
+            'cd /srv/app\ngit pull\nrm -rf cache\${INPUT:x}',
+          ).copyWith(expectedOutputPattern: 'up\nto date'),
+          _step('s2', 2, 'Check it\nthen go on', kind: StepKind.approval),
+        ],
+      ),
+    );
+    await typeAtEnd(
+      tester,
+      find.byKey(const ValueKey('step_command_s1')),
+      '/tmp',
+    );
+    await typeAtEnd(tester, find.byKey(const ValueKey('step_pattern_s1')), '!');
+    await typeAtEnd(tester, find.byKey(const ValueKey('step_message_s2')), '!');
+    await typeAtEnd(tester, find.byKey(const Key('runbook_desc_field')), '!');
+    await typeAtEnd(tester, find.byKey(const Key('variable_default_x')), '!');
+    await typeAtEnd(
+      tester,
+      find.byKey(const Key('variable_description_x')),
+      '!',
+    );
+    await save(tester);
+
+    expect(saved!.description, 'First line\nsecond line!');
+    expect(
+      saved!.steps[0].command,
+      'cd /srv/app\ngit pull\nrm -rf cache\${INPUT:x}/tmp',
+    );
+    expect(saved!.steps[0].expectedOutputPattern, 'up\nto date!');
+    expect(saved!.steps[1].command, 'Check it\nthen go on!');
+    expect(saved!.variables.single.defaultValue, 'a\nb!');
+    expect(saved!.variables.single.description, 'one\ntwo!');
   });
 
   testWidgets('retries outside 0-5 are rejected inline', (tester) async {
