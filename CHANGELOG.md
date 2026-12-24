@@ -7,6 +7,8 @@ and release versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.17.0] - 2026-12-24
+
 ### Changed
 
 - AI Access: `git status`, `git log`, `git diff`, `docker compose ps` and
@@ -54,6 +56,8 @@ and release versions follow [Semantic Versioning](https://semver.org/).
   keep going to the folder they were started in, a server without SFTP is
   reported instead of loading forever, and a slow listing no longer replaces a
   newer one.
+- Port forwarding: stopping a remote forward no longer risks dropping the
+  whole SSH connection when a client connects at that moment.
 - Port forwarding: a forward deleted or stopped while connecting no longer
   leaves its port open, and two panes opening together no longer cancel each
   other's auto-start forward.
@@ -86,6 +90,9 @@ and release versions follow [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- SSH (`dartssh2` 4.5.0): connections use the post-quantum hybrid key exchange
+  `mlkem768x25519-sha256` on servers that offer it, and a server that signs
+  with another host key algorithm than the one agreed on is refused.
 - Terminal: a program can no longer read the screen back through checksum
   reports (DECRQCRA).
 - AI Access: a command runs unasked only when every word of it is known to
@@ -1272,7 +1279,8 @@ entry describes what ShellVibe is rather than what changed.
 - iOS and Android are not released. The code builds for them and they are not
   part of this release.
 
-[Unreleased]: https://github.com/klc/shellvibe/compare/v1.16.0...HEAD
+[Unreleased]: https://github.com/klc/shellvibe/compare/v1.17.0...HEAD
+[1.17.0]: https://github.com/klc/shellvibe/compare/v1.16.0...v1.17.0
 [1.16.0]: https://github.com/klc/shellvibe/compare/v1.15.0...v1.16.0
 [1.15.0]: https://github.com/klc/shellvibe/compare/v1.14.0...v1.15.0
 [1.14.0]: https://github.com/klc/shellvibe/compare/v1.13.0...v1.14.0
