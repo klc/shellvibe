@@ -151,7 +151,11 @@ class SecureStorageService {
            (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS),
        _secretFile =
            secretFile ??
-           (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows
+           // The real platform, not only the one a test pretends to be on:
+           // this is a file, and only Windows has it.
+           (!kIsWeb &&
+                   defaultTargetPlatform == TargetPlatform.windows &&
+                   Platform.isWindows
                ? RecoverableSecretFile(
                    storage: storage ?? _defaultStorage,
                    locate: _windowsSecretFile,
