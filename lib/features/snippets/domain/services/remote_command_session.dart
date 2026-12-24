@@ -11,7 +11,8 @@ abstract class RemoteCommandSession {
   ///
   /// Throws when the command cannot be run to completion (it exceeded
   /// [timeout] and was interrupted, or the connection dropped) — an exit code
-  /// is only ever a real one.
+  /// is only ever a real one. Throws [ShellLostException], without running
+  /// anything, once the shell that held the earlier `cd`/exports is gone.
   Future<(String output, int exitCode)> run(String command, Duration timeout);
 
   /// Stops whatever [run] is currently executing.
@@ -35,4 +36,9 @@ class RemoteCommandException implements Exception {
 
   @override
   String toString() => message;
+}
+
+/// A command that was not run, because the shell it was written for is gone.
+class ShellLostException extends RemoteCommandException {
+  const ShellLostException(super.message);
 }

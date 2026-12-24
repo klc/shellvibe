@@ -2,6 +2,7 @@ import 'dart:async';
 
 import '../models/runbook_model.dart';
 import '../models/runbook_step_model.dart';
+import 'remote_command_session.dart';
 import 'runbook_run_service.dart';
 import 'snippet_variable_parser.dart';
 
@@ -12,11 +13,15 @@ class StepAttempt {
   final String output;
   final String? errorMessage;
 
+  /// The command was refused without running: the shell is gone.
+  final bool shellLost;
+
   const StepAttempt({
     required this.success,
     this.exitCode,
     required this.output,
     this.errorMessage,
+    this.shellLost = false,
   });
 }
 
@@ -246,6 +251,19 @@ class RunbookExecutor {
           for (var attempt = 1; attempt <= maxAttempts; attempt++) {
             final outcome = await _attempt(step, commandToRun, commandRunner);
             if (cancelled()) return cancelledFrom(i);
+            if (outcome.shellLost && attempts.isNotEmpty) {
+              // The attempt before it is what the command really did.
+              final ran = attempts.removeLast();
+              attempts.add(
+                StepAttempt(
+                  success: false,
+                  exitCode: ran.exitCode,
+                  output: ran.output,
+                  errorMessage: '${ran.errorMessage}\n${outcome.errorMessage}',
+                ),
+              );
+              break;
+            }
             attempts.add(outcome);
             if (outcome.success || attempt == maxAttempts) break;
             await Future.any<void>([
@@ -348,6 +366,7 @@ class RunbookExecutor {
         success: false,
         output: '',
         errorMessage: e.toString(),
+        shellLost: e is ShellLostException,
       );
     }
   }
