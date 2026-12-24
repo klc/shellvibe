@@ -901,7 +901,6 @@ class _FakeSshClient extends Fake implements SSHClient {
   Future<void> get done => Completer<void>().future;
 }
 
-/// A vault whose state the test sets directly, with no key service behind it.
 class _FakeMcpController extends Fake implements McpServerController {
   _FakeMcpController(this.onStop);
 
@@ -911,6 +910,7 @@ class _FakeMcpController extends Fake implements McpServerController {
   Future<void> stop() => onStop();
 }
 
+/// A vault whose state the test sets directly, with no key service behind it.
 class _TestVault extends VaultNotifier {
   _TestVault(this._initial);
 

@@ -1,3 +1,5 @@
+import 'dart:ui' show AppExitResponse;
+
 import 'package:drift/native.dart';
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
@@ -9,6 +11,7 @@ import 'package:shellvibe/app/app.dart';
 import 'package:shellvibe/core/network/local_pty_manager.dart';
 import 'package:shellvibe/core/network/providers/network_providers.dart';
 import 'package:shellvibe/core/utils/platform_capabilities.dart';
+import 'package:shellvibe/features/mcp/data/mcp_server_controller.dart';
 import 'package:shellvibe/features/settings/presentation/notifiers/settings_notifier.dart';
 import 'package:shellvibe/features/vault/presentation/notifiers/vault_notifier.dart';
 import 'package:shellvibe/shared/database/app_database.dart';
@@ -30,7 +33,11 @@ void main() {
 
   tearDown(() => debugAutoLockClockOverride = null);
 
-  Future<void> pumpApp(WidgetTester tester, {required int autoLock}) async {
+  Future<void> pumpApp(
+    WidgetTester tester, {
+    required int autoLock,
+    McpServerController? mcp,
+  }) async {
     final db = AppDatabase(NativeDatabase.memory());
     addTearDown(db.close);
     await tester.pumpWidget(
@@ -39,6 +46,7 @@ void main() {
           appDatabaseProvider.overrideWithValue(db),
           localPtyManagerProvider.overrideWithValue(_NullPtyManager()),
           vaultProvider.overrideWith(() => vault),
+          if (mcp != null) mcpServerControllerProvider.overrideWithValue(mcp),
         ],
         child: const ShellVibeApp(),
       ),
@@ -215,6 +223,21 @@ void main() {
       expect(vault.locks, 1);
     });
 
+    // ⌘Q does not go through the tray. The MCP endpoint file would go on
+    // naming a port anyone on the machine can take.
+    testWidgets('an exit request from the OS stops the MCP server', (
+      tester,
+    ) async {
+      final mcp = _FakeMcpController();
+      await pumpApp(tester, autoLock: 0, mcp: mcp);
+      ProviderScope.containerOf(
+        tester.element(find.byType(ShellVibeApp)),
+      ).read(mcpServerControllerProvider);
+
+      expect(await tester.binding.handleRequestAppExit(), AppExitResponse.exit);
+      expect(mcp.stops, 1);
+    });
+
     testWidgets('auto-lock off runs no idle lock', (tester) async {
       await pumpApp(tester, autoLock: 0);
 
@@ -278,6 +301,13 @@ class _RecordingVaultNotifier extends VaultNotifier {
     locks++;
     state = const AsyncData(VaultState(status: VaultStatus.locked));
   }
+}
+
+class _FakeMcpController extends Fake implements McpServerController {
+  int stops = 0;
+
+  @override
+  Future<void> stop() async => stops++;
 }
 
 /// Widget tests must not start real shells.

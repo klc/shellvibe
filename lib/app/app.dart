@@ -397,8 +397,7 @@ class _ShellVibeAppState extends ConsumerState<ShellVibeApp>
     if (!isMobilePlatform && !await confirmQuit(ref)) {
       return AppExitResponse.cancel;
     }
-    // The auto-clear timer dies with the process; a copied secret must not.
-    await ref.read(clipboardAutoClearServiceProvider).clearNow();
+    await cleanUpBeforeQuit(ref);
     return AppExitResponse.exit;
   }
 

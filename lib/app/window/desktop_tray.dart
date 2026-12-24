@@ -14,7 +14,6 @@ import '../../features/bookmarks/presentation/notifiers/bookmarks_notifier.dart'
 import '../../features/hosts/domain/models/host_model.dart';
 import '../../features/hosts/domain/services/host_launcher.dart';
 import '../../features/hosts/presentation/notifiers/hosts_notifier.dart';
-import '../../features/mcp/data/mcp_server_controller.dart';
 import '../../features/settings/domain/models/app_settings_model.dart';
 import '../../features/settings/presentation/notifiers/settings_notifier.dart';
 import '../../features/templates/domain/models/template_model.dart';
@@ -322,21 +321,7 @@ class _DesktopTrayHostState extends ConsumerState<DesktopTrayHost>
 
   Future<void> _quit() async {
     if (!await confirmQuit(ref)) return;
-    // The auto-clear timer dies with the process; a copied secret must not.
-    await ref.read(clipboardAutoClearServiceProvider).clearNow();
-    // Takes the MCP endpoint file away, or agents would go on sending their
-    // token to a port anyone on this machine can listen on by then. That is
-    // the first thing it does; a session slow to close must not hold the quit.
-    if (ref.read(mcpServerControllerProvider.exists)) {
-      try {
-        await ref
-            .read(mcpServerControllerProvider)
-            .stop()
-            .timeout(const Duration(seconds: 2));
-      } catch (e) {
-        debugPrint('[DesktopTray] stopping MCP failed: $e');
-      }
-    }
+    await cleanUpBeforeQuit(ref);
     try {
       await trayManager.destroy();
       _trayShown = false;

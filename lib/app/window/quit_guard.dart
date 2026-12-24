@@ -2,6 +2,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 
+import '../../features/mcp/data/mcp_server_controller.dart';
+import '../../features/settings/presentation/notifiers/settings_notifier.dart';
 import '../../features/sftp/domain/models/transfer_item.dart';
 import '../../features/sftp/presentation/providers/sftp_providers.dart';
 import '../../features/snippets/presentation/notifiers/runbook_run_notifier.dart';
@@ -60,6 +62,26 @@ Future<bool> confirmQuit(WidgetRef ref) {
   return _asking ??= _ask(
     work,
   ).then((ok) => _confirmed = ok).whenComplete(() => _asking = null);
+}
+
+/// What must not outlive the process. Every way of quitting calls this once
+/// the quit is certain; a second call does nothing.
+Future<void> cleanUpBeforeQuit(WidgetRef ref) async {
+  // The auto-clear timer dies with the process; a copied secret must not.
+  await ref.read(clipboardAutoClearServiceProvider).clearNow();
+  // Takes the MCP endpoint file away, or agents would go on sending their
+  // token to a port anyone on this machine can listen on by then. That is
+  // the first thing it does; a session slow to close must not hold the quit.
+  if (ref.read(mcpServerControllerProvider.exists)) {
+    try {
+      await ref
+          .read(mcpServerControllerProvider)
+          .stop()
+          .timeout(const Duration(seconds: 2));
+    } catch (e) {
+      debugPrint('[Quit] stopping MCP failed: $e');
+    }
+  }
 }
 
 @visibleForTesting
