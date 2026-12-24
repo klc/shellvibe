@@ -21,6 +21,14 @@ class TunnelRuleModel {
     this.autoStart = false,
   });
 
+  /// Whether [other] opens the same forward, however it is started.
+  bool forwardsLike(TunnelRuleModel other) =>
+      other.hostId == hostId &&
+      other.type == type &&
+      other.localPort == localPort &&
+      other.remoteHost == remoteHost &&
+      other.remotePort == remotePort;
+
   @override
   bool operator ==(Object other) {
     if (identical(this, other)) return true;

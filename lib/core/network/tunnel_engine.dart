@@ -155,6 +155,57 @@ class TunnelEngine {
   bool isTunnelActive(String ruleId) =>
       _activeTunnels[ruleId]?.isActive ?? false;
 
+  /// How often each rule was told to stop; see [stopCount].
+  final Map<String, int> _stopCounts = {};
+
+  /// The start each rule is in the middle of, if any; see [_start].
+  final Map<String, Future<void>> _starts = {};
+
+  /// Goes up with every [stopTunnel] of [ruleId]. A start that first has to
+  /// wait for something reads it before and after: if it moved, the rule was
+  /// stopped, edited or deleted meanwhile, and must not come up any more.
+  int stopCount(String ruleId) => _stopCounts[ruleId] ?? 0;
+
+  /// Runs [open] to bring up [tunnel], replacing what the rule has running.
+  ///
+  /// One start per rule at a time. Two panes connecting to a host together
+  /// both auto-start its rules; side by side, the second found the port taken
+  /// by the first and cleaned up "its" tunnel, which was the first one's.
+  ///
+  /// [open] registers what it opened only while [stopped] is false, and closes
+  /// it otherwise.
+  Future<void> _start(
+    ActiveTunnel tunnel,
+    SSHClient sshClient,
+    Future<void> Function(bool Function() stopped) open,
+  ) async {
+    final ruleId = tunnel.ruleId;
+    final stops = stopCount(ruleId);
+    bool stopped() => stopCount(ruleId) != stops;
+
+    final previous = _starts[ruleId];
+    final done = Completer<void>();
+    _starts[ruleId] = done.future;
+    try {
+      await previous;
+      if (stopped()) return;
+      await _tearDown(ruleId);
+      if (stopped()) return;
+      await open(stopped);
+      if (stopped()) return;
+      _publish(tunnel);
+      _watchClient(ruleId, sshClient);
+    } catch (e) {
+      if (stopped()) return;
+      await _tearDown(ruleId);
+      _publish(tunnel.failed(e));
+      rethrow;
+    } finally {
+      if (identical(_starts[ruleId], done.future)) _starts.remove(ruleId);
+      done.complete();
+    }
+  }
+
   /// Start Local Port Forwarding (-L)
   Future<void> startLocalForward({
     required String ruleId,
@@ -163,9 +214,7 @@ class TunnelEngine {
     required int localPort,
     required String remoteHost,
     required int remotePort,
-  }) async {
-    await stopTunnel(ruleId);
-
+  }) {
     final tunnel = ActiveTunnel(
       ruleId: ruleId,
       hostId: hostId,
@@ -174,13 +223,15 @@ class TunnelEngine {
       remoteHost: remoteHost,
       remotePort: remotePort,
     );
-    try {
+    return _start(tunnel, sshClient, (stopped) async {
       final serverSocket = await ServerSocket.bind('127.0.0.1', localPort);
+      if (stopped()) {
+        await serverSocket.close();
+        return;
+      }
       _localServers[ruleId] = serverSocket;
       _activeSockets[ruleId] = {};
       _activeChannels[ruleId] = {};
-      _publish(tunnel);
-      _watchClient(ruleId, sshClient);
 
       serverSocket.listen((clientSocket) async {
         _activeSockets[ruleId]?.add(clientSocket);
@@ -212,11 +263,7 @@ class TunnelEngine {
           sshChannel?.close();
         }
       });
-    } catch (e) {
-      await stopTunnel(ruleId);
-      _publish(tunnel.failed(e));
-      rethrow;
-    }
+    });
   }
 
   /// Start Remote Port Forwarding (-R)
@@ -227,9 +274,7 @@ class TunnelEngine {
     required int remotePort,
     required String localHost,
     required int localPort,
-  }) async {
-    await stopTunnel(ruleId);
-
+  }) {
     final tunnel = ActiveTunnel(
       ruleId: ruleId,
       hostId: hostId,
@@ -238,7 +283,7 @@ class TunnelEngine {
       remoteHost: localHost,
       remotePort: remotePort,
     );
-    try {
+    return _start(tunnel, sshClient, (stopped) async {
       // Bound to the server's loopback, as `ssh -R port:…` does. Left empty,
       // dartssh2 asks for every interface, and a server with
       // `GatewayPorts clientspecified` would expose the port to the network.
@@ -248,17 +293,19 @@ class TunnelEngine {
       );
       if (listener == null) {
         // dartssh2 reports a refused -R request by returning null. Throw so
-        // the catch below publishes it as a failed tunnel and the caller
+        // [_start] publishes it as a failed tunnel and the caller
         // releases its pool claim, instead of a phantom "active".
         throw StateError(
           'Remote forward (port $remotePort) was refused by the server',
         );
       }
+      if (stopped()) {
+        listener.close();
+        return;
+      }
       _remoteListeners[ruleId] = listener;
       _activeSockets[ruleId] = {};
       _activeChannels[ruleId] = {};
-      _publish(tunnel);
-      _watchClient(ruleId, sshClient);
 
       _remoteSubscriptions[ruleId] = listener.connections.listen((
         connection,
@@ -296,11 +343,7 @@ class TunnelEngine {
           connection.close();
         }
       });
-    } catch (e) {
-      await stopTunnel(ruleId);
-      _publish(tunnel.failed(e));
-      rethrow;
-    }
+    });
   }
 
   /// Start Dynamic SOCKS5 Proxy (-D)
@@ -309,16 +352,14 @@ class TunnelEngine {
     required String hostId,
     required SSHClient sshClient,
     required int localPort,
-  }) async {
-    await stopTunnel(ruleId);
-
+  }) {
     final tunnel = ActiveTunnel(
       ruleId: ruleId,
       hostId: hostId,
       type: 'dynamic',
       localPort: localPort,
     );
-    try {
+    return _start(tunnel, sshClient, (stopped) async {
       final socksServer = Socks5ProxyServer(
         localPort: localPort,
         sshClient: sshClient,
@@ -326,13 +367,12 @@ class TunnelEngine {
       );
 
       await socksServer.start();
+      if (stopped()) {
+        await socksServer.stop();
+        return;
+      }
       _socksServers[ruleId] = socksServer;
-      _publish(tunnel);
-      _watchClient(ruleId, sshClient);
-    } catch (e) {
-      _publish(tunnel.failed(e));
-      rethrow;
-    }
+    });
   }
 
   /// The forward is only as alive as the client it rides on.
@@ -351,7 +391,7 @@ class TunnelEngine {
     // updates replace that object.
     if (!identical(_clients[ruleId], client)) return;
     final tunnel = _activeTunnels[ruleId];
-    await stopTunnel(ruleId);
+    await _tearDown(ruleId);
     if (tunnel != null) {
       _publish(tunnel.failed(StateError('SSH connection closed')));
     }
@@ -362,8 +402,13 @@ class TunnelEngine {
     _notify();
   }
 
-  /// Stop a specific tunnel by ruleId
-  Future<void> stopTunnel(String ruleId) async {
+  /// Stop a specific tunnel by ruleId, one still starting included.
+  Future<void> stopTunnel(String ruleId) {
+    _stopCounts[ruleId] = stopCount(ruleId) + 1;
+    return _tearDown(ruleId);
+  }
+
+  Future<void> _tearDown(String ruleId) async {
     _clients.remove(ruleId);
     await _remoteSubscriptions.remove(ruleId)?.cancel();
 
@@ -410,6 +455,7 @@ class TunnelEngine {
   /// Stop all active tunnels
   Future<void> stopAllTunnels() async {
     final keys = {
+      ..._starts.keys,
       ..._activeTunnels.keys,
       ..._localServers.keys,
       ..._socksServers.keys,
