@@ -532,6 +532,82 @@ void main() {
       expect(state.activeTabId, ids[1]);
     });
 
+    test('a tab stuck on a dead link does not hold up the others', () async {
+      final notifier = container.read(terminalTabsProvider.notifier);
+      final closed = <String>[];
+      final stuck = Completer<void>();
+      TerminalTabSession tab(String id, {String? parent}) => TerminalTabSession(
+        id: id,
+        title: id,
+        sessionType: TerminalSessionType.ssh,
+        terminal: Terminal(),
+        splitParentId: parent,
+        isConnected: true,
+      );
+      notifier.registerDeviceLinkSession(tab('keep'));
+      notifier.registerDeviceLinkSession(
+        tab('dead'),
+        onClose: () => stuck.future,
+      );
+      for (final (id, parent) in [('pane', 'dead'), ('other', null)]) {
+        notifier.registerDeviceLinkSession(
+          tab(id, parent: parent),
+          onClose: () => closed.add(id),
+        );
+      }
+
+      final closing = notifier.closeOtherTabs('keep');
+      await pumpEventQueue();
+      expect(closed, unorderedEquals(['pane', 'other']));
+      expect(
+        [for (final tab in container.read(terminalTabsProvider).tabs) tab.id],
+        ['keep'],
+      );
+
+      stuck.complete();
+      await closing;
+    });
+
+    test('a broadcast paste follows each pane\'s own paste mode', () {
+      final notifier = container.read(terminalTabsProvider.notifier);
+      final sent = {'a': <String>[], 'b': <String>[], 'c': <String>[]};
+      final panes = {
+        for (final id in sent.keys)
+          id: TerminalTabSession(
+            id: id,
+            title: id,
+            sessionType: TerminalSessionType.ssh,
+            terminal: Terminal()..onOutput = sent[id]!.add,
+            splitParentId: id == 'a' ? null : 'a',
+            isConnected: true,
+          ),
+      };
+      panes.values.forEach(notifier.registerDeviceLinkSession);
+      panes['a']!.terminal.setBracketedPasteMode(true);
+      notifier.togglePaneSelection('a');
+      notifier.togglePaneSelection('b');
+      const bracketed = '\x1b[200~ls\x1b[201~';
+
+      notifier.pasteIntoPane(panes['a']!, 'ls');
+      expect(sent, {
+        'a': [bracketed],
+        'b': ['ls'],
+        'c': <String>[],
+      });
+
+      notifier.pasteIntoPane(panes['b']!, 'ls');
+      expect(sent, {
+        'a': [bracketed, bracketed],
+        'b': ['ls', 'ls'],
+        'c': <String>[],
+      });
+
+      // Outside the selection: a paste into that pane alone.
+      notifier.pasteIntoPane(panes['c']!, 'ls');
+      expect(sent['c'], ['ls']);
+      expect(sent['a'], hasLength(2));
+    });
+
     test('moveTab reorders root tabs and leaves every split pane alone', () {
       final notifier = container.read(terminalTabsProvider.notifier);
 

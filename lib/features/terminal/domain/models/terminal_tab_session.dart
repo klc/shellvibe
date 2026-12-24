@@ -189,9 +189,16 @@ class TerminalTabSession {
   /// path at all.
   static String? reportedPath(String uri, {String? home}) {
     final parsed = Uri.tryParse(uri);
-    var path = parsed != null && parsed.hasScheme
-        ? Uri.decodeComponent(parsed.path)
-        : uri;
+    var path = uri;
+    if (parsed != null && parsed.hasScheme) {
+      path = parsed.path;
+      try {
+        path = Uri.decodeComponent(path);
+      } catch (_) {
+        // Not UTF-8 (`caf%E9`): shown as reported. Thrown from here it would
+        // cut off the output the report arrived in.
+      }
+    }
     if (path.isEmpty) return null;
     if (path.length > 1 && path.endsWith('/')) {
       path = path.substring(0, path.length - 1);

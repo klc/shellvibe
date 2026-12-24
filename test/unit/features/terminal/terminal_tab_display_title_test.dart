@@ -48,6 +48,13 @@ void main() {
       );
     });
 
+    test('takes a name that is not UTF-8 as it was reported', () {
+      expect(
+        TerminalTabSession.reportedPath('file://box/srv/caf%E9'),
+        '/srv/caf%E9',
+      );
+    });
+
     test('writes the home directory as ~', () {
       expect(
         TerminalTabSession.reportedPath(
