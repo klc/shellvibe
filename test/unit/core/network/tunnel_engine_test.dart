@@ -6,6 +6,14 @@ import 'package:dartssh2/dartssh2.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shellvibe/core/network/tunnel_engine.dart';
 
+/// Closing a listener and carrying bytes are real I/O, which takes as many
+/// event loop turns as the machine is busy.
+Future<void> _until(bool Function() condition) async {
+  for (var i = 0; i < 500 && !condition(); i++) {
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+}
+
 void main() {
   group('TunnelEngine & ActiveTunnel Unit Tests', () {
     late TunnelEngine tunnelEngine;
@@ -121,7 +129,9 @@ void main() {
       expect(tunnelEngine.isTunnelActive('r_gone'), isTrue);
 
       client.doneCompleter.complete();
-      await pumpEventQueue();
+      await _until(
+        () => tunnelEngine.activeTunnelsList.any((t) => t.error != null),
+      );
 
       expect(tunnelEngine.isTunnelActive('r_gone'), isFalse);
       final tunnel = tunnelEngine.activeTunnelsList.singleWhere(
@@ -152,14 +162,18 @@ void main() {
       final socket = await Socket.connect('127.0.0.1', port);
       socket.add([1, 2, 3]);
       await socket.flush();
-      await pumpEventQueue();
+      await _until(
+        () => tunnelEngine.activeTunnelsList.single.bytesTransferred > 0,
+      );
       expect(
         tunnelEngine.activeTunnelsList.single.bytesTransferred,
         greaterThan(0),
       );
 
       client.doneCompleter.complete();
-      await pumpEventQueue();
+      await _until(
+        () => tunnelEngine.activeTunnelsList.any((t) => t.error != null),
+      );
       socket.destroy();
 
       expect(tunnelEngine.isTunnelActive('r_busy'), isFalse);
@@ -185,7 +199,9 @@ void main() {
       );
 
       client.doneCompleter.completeError(StateError('reset'));
-      await pumpEventQueue();
+      await _until(
+        () => tunnelEngine.activeTunnelsList.any((t) => t.error != null),
+      );
 
       expect(tunnelEngine.isTunnelActive('r_reset'), isFalse);
       final tunnel = tunnelEngine.activeTunnelsList.singleWhere(
