@@ -491,6 +491,35 @@ void main() {
     expect(await passwords(container), expected);
   });
 
+  test('a device joins by code though the only other one syncs less', () async {
+    // It may not write a snapshot from its own rows, and the old one opens
+    // with the passphrase alone. Nobody was left to bring it forward.
+    await seedOldGround();
+    var container = await desktop.wake();
+    await setUpTheOldWay();
+    await switchSyncOn();
+    await BackupScopeStore(storage: SecureStorageService()).write(
+      BackupTarget.autoSync,
+      BackupScope.of(const [BackupCategory.hosts, BackupCategory.identities]),
+    );
+    await backup(container);
+    await until(() => store().hasAccountKey());
+    await joined(container);
+    await eventually(
+      () => server.head('sync')!['schema_version'] == 5,
+      reason: 'the snapshot was never sealed under the account key',
+    );
+    expect(server.head('sync')!['device_id'], 'other-device');
+    final key = await handedOver(container);
+    await desktop.sleep();
+
+    container = await phone.wake();
+    await switchSyncOn();
+    expect(await (await backup(container)).adoptAccountKey(key), isNull);
+    await joined(container);
+    expect(await hosts(phone), contains('old-host'));
+  });
+
   test('a key from another account is turned away', () async {
     var container = await desktop.wake();
     await backup(container);

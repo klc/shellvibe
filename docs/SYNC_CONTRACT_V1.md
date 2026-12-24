@@ -288,7 +288,9 @@ Sıfırlamadan sonra:
   doğrulandı, ve hesabın sync zemini ya yok ya da v5. Zemin v4 kaldığı sürece
   geride kalan bir cihaz ona passphrase ile dönmek zorunda kalabilir.
 - Zaten sync'te olan ve anahtarı tutan cihaz, v4 zemini v5 olarak yeniden
-  yazar. Yalnızca anahtarı tutan (kodla katılmış) bir cihaz v4 zeminle
+  yazar. Kapsamı daraltılmış cihaz kendi satırlarından zemin yazamaz; passphrase
+  hâlâ elindeyse var olan zeminin içeriğine dokunmadan onu v5 olarak yeniden
+  mühürler. Yalnızca anahtarı tutan (kodla katılmış) bir cihaz v4 zeminle
   karşılaşırsa bekler ve bunu `groundNeedsUpdate` olarak söyler.
 - **Tek yönlüdür.** Kaydı olan hesaba `schema_version < 5` yükleme
   `422 envelope_version_retired` ile reddedilir. Eski build'ler v5'i okuyamaz.

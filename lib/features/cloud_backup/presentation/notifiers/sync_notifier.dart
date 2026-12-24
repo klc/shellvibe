@@ -755,10 +755,24 @@ class SyncNotifier extends _$SyncNotifier {
     // categories it left out, so its copy of them is stale. A ground written
     // from it would start every new device with rows long deleted and
     // without the ones added since; another device keeps the ground fresh.
-    if (!(_engine?.scope.coversSyncGround ?? false)) return;
+    final writesGround = _engine?.scope.coversSyncGround ?? false;
 
     try {
       final accountKey = await _accountKeys?.current();
+
+      if (!writesGround) {
+        // All it can do is pass the one that is there on under the account
+        // key, which a device joining by code needs. See the same step below.
+        final secret = _passphrase;
+        if (accountKey != null && secret != null) {
+          await ground.resealOlderFormat(
+            secret: secret,
+            accountKey: accountKey,
+          );
+        }
+
+        return;
+      }
 
       if (force) {
         await ground.write(

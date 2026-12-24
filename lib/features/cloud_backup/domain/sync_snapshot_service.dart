@@ -274,6 +274,58 @@ final class SyncSnapshotService {
     return written.succeeded;
   }
 
+  /// Seals the newest ground again under the account key, contents untouched.
+  ///
+  /// For a device that syncs only part of what a ground carries. It cannot
+  /// write one from its own rows -- its copy of what it leaves out is stale
+  /// -- but it can open the one that is there, and as the account's only
+  /// device it is the only one that can. Left as it was, no device joining
+  /// by code could ever start.
+  Future<void> resealOlderFormat({
+    required String secret,
+    required AccountKey accountKey,
+  }) async {
+    final revisions = await backups.revisions();
+    if (revisions.isEmpty ||
+        BackupEnvelope.opensWithAccountKey(revisions.first.schemaVersion)) {
+      return;
+    }
+
+    final newest = revisions.first;
+    final opened = await backups.canOpen(
+      revision: newest.revision,
+      secret: secret,
+    );
+    final dek = opened?.backupDek;
+    final syncKey = opened?.syncKey;
+    if (opened == null || dek == null || syncKey == null) return;
+
+    final envelope = await backups.sync.envelope.sealWithAccountKey(
+      payloadJson: opened.payloadJson,
+      dek: dek,
+      accountKey: accountKey.bytes,
+      keyRecord: accountKey.record,
+      syncKey: Uint8List.fromList(await syncKey.extractBytes()),
+    );
+    final digest = await Sha256().hash(utf8.encode(envelope));
+
+    // On top of the one it was made from: another device that wrote a newer
+    // one meanwhile is refused as a conflict, and its ground stands.
+    await backups.api.upload(
+      baseRevision: newest.revision,
+      uploadId: backups.newUploadId(),
+      // The device that wrote the rows, not this one. It breaks clock ties
+      // on them.
+      deviceId: newest.deviceId,
+      schemaVersion: BackupEnvelope.versionOf(envelope),
+      encryptionVersion: kEncryptionVersion,
+      ciphertext: envelope,
+      ciphertextSha256: digest.bytes
+          .map((b) => b.toRadixString(16).padLeft(2, '0'))
+          .join(),
+    );
+  }
+
   /// The newest revision that covers the whole sync scope.
   ///
   /// Walks back rather than trusting the head. Every revision this service

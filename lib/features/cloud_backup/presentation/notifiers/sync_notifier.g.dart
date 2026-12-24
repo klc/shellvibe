@@ -54,7 +54,7 @@ final class SyncNotifierProvider
   SyncNotifier create() => SyncNotifier();
 }
 
-String _$syncNotifierHash() => r'95d908190d239de6d722b494fe84a91f67ab2d3e';
+String _$syncNotifierHash() => r'f236fcb904df992d46ddf36c0b43fed2916115c0';
 
 /// Runs automatic sync.
 ///
