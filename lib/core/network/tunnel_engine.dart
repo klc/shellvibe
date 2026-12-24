@@ -52,14 +52,20 @@ class ActiveTunnel {
   String get formattedSpeed {
     if (speedBytesPerSec <= 0) return '0 B/s';
     if (speedBytesPerSec < 1024) return '$speedBytesPerSec B/s';
-    if (speedBytesPerSec < 1024 * 1024) return '${(speedBytesPerSec / 1024).toStringAsFixed(1)} KB/s';
+    if (speedBytesPerSec < 1024 * 1024) {
+      return '${(speedBytesPerSec / 1024).toStringAsFixed(1)} KB/s';
+    }
     return '${(speedBytesPerSec / (1024 * 1024)).toStringAsFixed(1)} MB/s';
   }
 
   String get formattedBytes {
     if (bytesTransferred < 1024) return '$bytesTransferred B';
-    if (bytesTransferred < 1024 * 1024) return '${(bytesTransferred / 1024).toStringAsFixed(1)} KB';
-    if (bytesTransferred < 1024 * 1024 * 1024) return '${(bytesTransferred / (1024 * 1024)).toStringAsFixed(1)} MB';
+    if (bytesTransferred < 1024 * 1024) {
+      return '${(bytesTransferred / 1024).toStringAsFixed(1)} KB';
+    }
+    if (bytesTransferred < 1024 * 1024 * 1024) {
+      return '${(bytesTransferred / (1024 * 1024)).toStringAsFixed(1)} MB';
+    }
     return '${(bytesTransferred / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
   }
 
@@ -146,7 +152,8 @@ class TunnelEngine {
 
   List<ActiveTunnel> get activeTunnelsList => _activeTunnels.values.toList();
 
-  bool isTunnelActive(String ruleId) => _activeTunnels[ruleId]?.isActive ?? false;
+  bool isTunnelActive(String ruleId) =>
+      _activeTunnels[ruleId]?.isActive ?? false;
 
   /// Start Local Port Forwarding (-L)
   Future<void> startLocalForward({
@@ -256,37 +263,39 @@ class TunnelEngine {
       _remoteSubscriptions[ruleId] = listener.connections.listen((
         connection,
       ) async {
-          _activeChannels[ruleId]?.add(connection);
-          Socket? localSocket;
-          try {
-            localSocket = await Socket.connect(localHost, localPort)
-                .timeout(_kLocalForwardConnectTimeout);
-            if (!isTunnelActive(ruleId)) {
-              localSocket.destroy();
-              connection.close();
-              return;
-            }
-            _activeSockets[ruleId]?.add(localSocket);
-
-            final socket = localSocket;
-            SocketChannelPipe(
-              socket: socket,
-              channel: connection,
-              onBytes: (bytes) => _addBytes(ruleId, bytes),
-              onClosed: () {
-                _activeSockets[ruleId]?.remove(socket);
-                _activeChannels[ruleId]?.remove(connection);
-              },
-            ).start();
-          } catch (_) {
-            _activeChannels[ruleId]?.remove(connection);
-            if (localSocket != null) {
-              _activeSockets[ruleId]?.remove(localSocket);
-              localSocket.destroy();
-            }
+        _activeChannels[ruleId]?.add(connection);
+        Socket? localSocket;
+        try {
+          localSocket = await Socket.connect(
+            localHost,
+            localPort,
+          ).timeout(_kLocalForwardConnectTimeout);
+          if (!isTunnelActive(ruleId)) {
+            localSocket.destroy();
             connection.close();
+            return;
           }
-        });
+          _activeSockets[ruleId]?.add(localSocket);
+
+          final socket = localSocket;
+          SocketChannelPipe(
+            socket: socket,
+            channel: connection,
+            onBytes: (bytes) => _addBytes(ruleId, bytes),
+            onClosed: () {
+              _activeSockets[ruleId]?.remove(socket);
+              _activeChannels[ruleId]?.remove(connection);
+            },
+          ).start();
+        } catch (_) {
+          _activeChannels[ruleId]?.remove(connection);
+          if (localSocket != null) {
+            _activeSockets[ruleId]?.remove(localSocket);
+            localSocket.destroy();
+          }
+          connection.close();
+        }
+      });
     } catch (e) {
       await stopTunnel(ruleId);
       _publish(tunnel.failed(e));
