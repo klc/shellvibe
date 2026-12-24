@@ -325,6 +325,136 @@ void main() {
       expect(rows.firstWhere((h) => h.label == 'web').jumpHostId, bastion.id);
     });
 
+    Future<void> saveHost(
+      String id,
+      String hostname, {
+      int port = 22,
+      String? username,
+    }) => db.hostsDao.insertHost(
+      HostsCompanion.insert(
+        id: id,
+        workspaceId: _kWorkspaceId,
+        label: id,
+        hostname: hostname,
+        port: Value(port),
+        username: Value(username),
+        createdAt: DateTime.now(),
+      ),
+    );
+
+    /// The host [label] connects through.
+    Future<Host> jumpOf(String label) async {
+      final rows = await hosts();
+      final id = rows.firstWhere((h) => h.label == label).jumpHostId;
+      return rows.firstWhere((h) => h.id == id);
+    }
+
+    test('two saved jump hosts at one address are told apart by '
+        'port', () async {
+      await saveHost('nat-gw', '198.51.100.7', port: 2200);
+      await saveHost('nat-db', '198.51.100.7', port: 2201);
+      final result = await service.importConfig(
+        path: 'config',
+        content: 'Host web\n  ProxyJump admin@198.51.100.7:2200\n'
+            'Host web2\n  ProxyJump admin@198.51.100.7:2201\n',
+        options: options(keys: false),
+      );
+      expect(result.jumpHostsAdded, 0);
+      expect((await jumpOf('web')).label, 'nat-gw');
+      expect((await jumpOf('web2')).label, 'nat-db');
+    });
+
+    test('two new jump hosts at one address are both created, once', () async {
+      const content = 'Host web\n  ProxyJump admin@198.51.100.7:2200\n'
+          'Host web2\n  ProxyJump ops@198.51.100.7:2201\n'
+          'Host web3\n  ProxyJump ops@198.51.100.7:2201\n';
+      final result = await service.importConfig(
+        path: 'config',
+        content: content,
+        options: options(keys: false),
+      );
+      expect(result.jumpHostsAdded, 2);
+      final first = await jumpOf('web');
+      expect((first.username, first.port), ('admin', 2200));
+      final second = await jumpOf('web2');
+      expect((second.username, second.port), ('ops', 2201));
+      expect((await jumpOf('web3')).id, second.id);
+      expect(first.label, isNot(second.label));
+
+      final again = await service.importConfig(
+        path: 'config',
+        content: content,
+        options: options(
+          keys: false,
+          conflict: SshConfigConflictPolicy.overwrite,
+        ),
+      );
+      expect(again.jumpHostsAdded, 0);
+      expect((await jumpOf('web')).id, first.id);
+      expect((await jumpOf('web2')).id, second.id);
+    });
+
+    test('a saved host with another user or port is not the jump '
+        'host', () async {
+      await saveHost('box', '203.0.113.5', port: 2200, username: 'root');
+      await service.importConfig(
+        path: 'config',
+        content: 'Host web\n  ProxyJump admin@203.0.113.5:2200\n'
+            'Host web2\n  ProxyJump 203.0.113.5\n'
+            'Host web3\n  ProxyJump root@203.0.113.5:2200\n',
+        options: options(keys: false),
+      );
+      expect((await jumpOf('web')).username, 'admin');
+      expect((await jumpOf('web2')).port, 22);
+      expect((await jumpOf('web3')).id, 'box');
+    });
+
+    test('a jump alias left out of the import keeps its address', () async {
+      await service.importConfig(
+        path: 'config',
+        content: 'Host bastion\n  HostName 203.0.113.5\n  User admin\n'
+            '  Port 2200\n'
+            'Host web\n  ProxyJump bastion\n',
+        options: const SshConfigImportOptions(
+          workspaceId: _kWorkspaceId,
+          importIdentityFiles: false,
+          onlyAliases: {'web'},
+        ),
+      );
+      final jump = await jumpOf('web');
+      expect(jump.label, 'bastion');
+      expect(
+        (jump.username, jump.hostname, jump.port),
+        ('admin', '203.0.113.5', 2200),
+      );
+    });
+
+    test('a port of its own on a jump alias is honoured', () async {
+      await service.importConfig(
+        path: 'config',
+        content: 'Host bastion\n  HostName 203.0.113.5\n  Port 2200\n'
+            'Host web\n  ProxyJump bastion:2201\n'
+            'Host web2\n  ProxyJump bastion\n',
+        options: options(keys: false),
+      );
+      final other = await jumpOf('web');
+      expect((other.hostname, other.port), ('203.0.113.5', 2201));
+      expect((await jumpOf('web2')).label, 'bastion');
+    });
+
+    test('a saved jump host the import skips is linked whatever its '
+        'port', () async {
+      await saveHost('bastion', '203.0.113.5', port: 2222);
+      final result = await service.importConfig(
+        path: 'config',
+        content: 'Host bastion\n  HostName 203.0.113.5\n'
+            'Host web\n  ProxyJump bastion\n',
+        options: options(keys: false),
+      );
+      expect(result.jumpHostsAdded, 0);
+      expect((await jumpOf('web')).id, 'bastion');
+    });
+
     test('ProxyJump creation can be disabled with a warning', () async {
       final result = await service.importConfig(
         path: 'config',
