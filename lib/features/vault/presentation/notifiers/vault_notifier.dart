@@ -258,7 +258,10 @@ class VaultNotifier extends _$VaultNotifier {
       // every other device. A deleted row keeps its clock, or an older copy
       // would bring it back.
       final deleted = db.selectOnly(db.syncTombstones)
-        ..addColumns([db.syncTombstones.entityId]);
+        ..addColumns([db.syncTombstones.entityId])
+        // Not the rows the journal keeps there for want of a parent: those
+        // are not deleted, and their secrets are as dead as the rest.
+        ..where(db.syncTombstones.entityType.isIn(secretTypes));
       await (db.update(db.syncEntityVersions)..where(
             (t) =>
                 t.entityType.isIn(secretTypes) &

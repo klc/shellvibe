@@ -146,7 +146,7 @@ void main() {
 
     expect(await passwords(reset), {
       'in-ground': 'pw-in-ground',
-      'in-log': null,
+      'in-log': 'pw-in-log',
       'queued': null,
     });
     await desktop.sleep();
@@ -183,6 +183,34 @@ void main() {
     expect(version.logicalClock, greaterThan(0));
     // Its body holds the password under the forgotten key.
     expect(await journal.trash(), isEmpty);
+    await desktop.sleep();
+  });
+
+  // Kept aside by the journal until its workspace arrives, and sealed under
+  // the forgotten key: at its old clock it would be sent, or win.
+  test('an identity waiting for its workspace loses to the account', () async {
+    final a = await desktop.wake();
+    await a.read(vaultProvider.future);
+    final journal = SyncJournal(db: desktop.db);
+    await journal.setVersion(
+      entityType: 'identities',
+      entityId: 'waiting',
+      logicalClock: 5,
+      deviceId: 'phone',
+    );
+    await journal.settle('identities', 'waiting', {
+      'id': 'waiting',
+      'workspaceId': 'elsewhere',
+      'encryptedPassword': 'sealed',
+    });
+
+    await a.read(vaultProvider.notifier).resetVault();
+
+    final version = await journal.versionFor(
+      entityType: 'identities',
+      entityId: 'waiting',
+    );
+    expect(version!.logicalClock, 0);
     await desktop.sleep();
   });
 

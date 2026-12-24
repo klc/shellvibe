@@ -53,6 +53,7 @@ class _HeldImport extends E2EECloudSyncService {
     String snapshotDeviceId = '',
     BackupScope allowed = BackupScope.full,
     bool recordAsChange = false,
+    bool asGround = false,
   }) async {
     started.complete();
     await gate.future;
