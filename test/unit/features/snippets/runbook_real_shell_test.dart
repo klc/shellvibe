@@ -281,7 +281,11 @@ void main() {
     await handle.cancel();
     await handle.result;
 
-    expect(connector.log.take(3), ['signal h1', 'signal h2', 'signal h3']);
+    // In whatever order the shells happened to open.
+    expect(
+      connector.log.take(3),
+      unorderedEquals(['signal h1', 'signal h2', 'signal h3']),
+    );
     expect(connector.log.where((l) => l.startsWith('late')), isEmpty);
   });
 }
