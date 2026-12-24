@@ -335,6 +335,11 @@ Güvenlik özellikleri, `device_handoff_test.dart` ile sabitlenmiş:
   doğrular.
 - Veren cihaz anahtarı ancak vault açıkken okuyabilir.
 
+Süreyi cihazların saati değil sunucu tutar: 180 saniye dolunca posta kutusu
+`404 handoff_not_found` döner, gösteren cihaz da kendi ölçtüğü üç dakikadan
+sonra dinlemeyi bırakır. Koddaki `exp` yalnız 1.16 ve öncesi için yazılır; o
+sürümler onu yerel saatle karşılaştırır.
+
 Kodun dayanmadığı tek şey: fotoğrafının çekilip, **aynı hesaba giriş yapmış**
 biri tarafından, gerçek cihazdan önce kullanılması. Bu yüzden kısa ömürlü ve
 tek kullanımlıktır, ve içinde passphrase yoktur: aktarımdan sonra sızan bir kod

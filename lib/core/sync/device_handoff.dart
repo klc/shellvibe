@@ -67,21 +67,20 @@ abstract final class DeviceHandoff {
 
   /// Takes up a scanned [invite] on the device that scanned it.
   ///
-  /// Refuses a code from another account or one that has run out before
-  /// anything is derived from it.
+  /// Refuses a code from another account before anything is derived from it.
+  /// Whether it has run out is not for this device to say: its clock and the
+  /// server's need not agree, and a clock three minutes ahead saw every code
+  /// as expired. The server closes the mailbox when the time is up, and the
+  /// device that shows the code stops listening.
   static Future<HandoffScan> scan(
     HandoffInvite invite, {
     required String userId,
-    DateTime? now,
   }) async {
     if (invite.userId != userId) {
       throw const HandoffException(
         'This code belongs to another account. Sign in to the same account '
         'on both devices.',
       );
-    }
-    if (!(now ?? DateTime.now()).toUtc().isBefore(invite.expiresAt)) {
-      throw const HandoffException('This code has expired. Show a new one.');
     }
 
     final keyPair = await _exchange.newKeyPair();
@@ -160,6 +159,8 @@ final class HandoffInvite {
   /// True when the device showing the code is the one that holds the key.
   final bool displayerGives;
 
+  /// When the mailbox closes, by the server's clock. Read by nothing here:
+  /// builds up to 1.16 refuse a code without it.
   final DateTime expiresAt;
 
   const HandoffInvite({

@@ -26,10 +26,16 @@ final class DeviceHandoffService {
 
   final Duration pollInterval;
 
+  /// How long to wait for the other device, as long as the server keeps a
+  /// mailbox. Measured here rather than compared with the time the server
+  /// gave: the two clocks need not agree.
+  final Duration lifetime;
+
   const DeviceHandoffService({
     required this.api,
     required this.userId,
     this.pollInterval = const Duration(seconds: 2),
+    this.lifetime = const Duration(minutes: 3),
   });
 
   /// Opens a mailbox and makes the code to show.
@@ -79,11 +85,7 @@ final class DeviceHandoffService {
     );
     if (accountKey != null) return null;
 
-    final answer = await _waitFor(
-      invite.id,
-      (mailbox) => mailbox.answer,
-      invite.expiresAt,
-    );
+    final answer = await _waitFor(invite.id, (mailbox) => mailbox.answer);
     final key = _key(await scan.openAnswer(answer));
 
     // Read once and gone. Left alone it expires anyway.
@@ -92,26 +94,44 @@ final class DeviceHandoffService {
     return key;
   }
 
+  /// Asks for the other device's message until it is there.
+  ///
+  /// The mailbox closing is what ends the wait. One request that did not get
+  /// through is not: the next is two seconds away, and giving up meant
+  /// showing and scanning a new code over a lift ride.
   Future<String> _waitFor(
     String id,
-    String? Function(HandoffMailbox mailbox) slot,
-    DateTime expiresAt, {
+    String? Function(HandoffMailbox mailbox) slot, {
     bool Function()? cancelled,
   }) async {
+    final waited = Stopwatch()..start();
+    var answered = true;
+
     while (true) {
       if (cancelled?.call() ?? false) {
         throw const HandoffException('Cancelled.');
       }
-      if (!DateTime.now().toUtc().isBefore(expiresAt)) {
-        throw const HandoffException('This code has expired. Show a new one.');
+      if (waited.elapsed >= lifetime) {
+        throw HandoffException(answered ? _expired : _unreachable);
       }
 
-      final message = slot(await _guarded(() => api.read(id)));
-      if (message != null) return message;
+      try {
+        final message = slot(await api.read(id));
+        if (message != null) return message;
+        answered = true;
+      } on ApiTransportException {
+        answered = false;
+      } on ApiException catch (e) {
+        if (!e.isThrottled && e.statusCode < 500) throw _refusal(e);
+        answered = false;
+      }
 
       await Future<void>.delayed(pollInterval);
     }
   }
+
+  static const String _expired = 'This code has expired. Show a new one.';
+  static const String _unreachable = 'The server could not be reached.';
 
   /// Turns the server's refusals into sentences. A mailbox that is gone and
   /// one that never existed are the same to the user: start again.
@@ -119,16 +139,19 @@ final class DeviceHandoffService {
     try {
       return await call();
     } on ApiException catch (e) {
-      throw HandoffException(switch (e.code) {
-        'handoff_slot_taken' =>
-          'This code has already been used. Show a new one.',
-        'handoff_not_found' => 'This code has expired. Show a new one.',
-        _ => 'The server refused the transfer (${e.code}).',
-      });
+      throw _refusal(e);
     } on ApiTransportException {
-      throw const HandoffException('The server could not be reached.');
+      throw const HandoffException(_unreachable);
     }
   }
+
+  static HandoffException _refusal(ApiException e) =>
+      HandoffException(switch (e.code) {
+        'handoff_slot_taken' =>
+          'This code has already been used. Show a new one.',
+        'handoff_not_found' => _expired,
+        _ => 'The server refused the transfer (${e.code}).',
+      });
 
   static Uint8List _key(String payload) {
     try {
@@ -155,8 +178,6 @@ final class ShownHandoff {
   /// What the QR code holds.
   String get code => _display.invite.encode();
 
-  DateTime get expiresAt => _display.invite.expiresAt;
-
   /// Waits for the other device to scan, then finishes.
   ///
   /// [accountKey] is the key to hand over, on the device that holds it.
@@ -167,7 +188,6 @@ final class ShownHandoff {
     final offer = await _service._waitFor(
       id,
       (mailbox) => mailbox.offer,
-      expiresAt,
       cancelled: () => _cancelled,
     );
 
