@@ -17,12 +17,11 @@ class TransferRowActions extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final worker = ref.watch(sftpTransferQueueWorkerProvider);
     // Resume and retry re-open the remote file, so they need a live client,
-    // and it has to be the one the transfer started on: another host's would
-    // write the file there, or download its namesake over the local file.
-    final (client, sessionId) = ref.watch(
-      sftpProvider.select((s) => (s.remoteClient, s.remoteSessionId)),
+    // and it has to be the session's the transfer started on: another host's
+    // would write the file there, or download its namesake over the local file.
+    final client = ref.watch(
+      sftpProvider(item.sessionId).select((s) => s.remoteClient),
     );
-    final sameConnection = sessionId == item.sessionId;
 
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -35,9 +34,7 @@ class TransferRowActions extends ConsumerWidget {
             tooltip: 'Stop transfer (restart later)',
             onPressed: () => worker.pauseTransfer(item.id),
           )
-        else if (item.status == TransferStatus.paused &&
-            client != null &&
-            sameConnection)
+        else if (item.status == TransferStatus.paused && client != null)
           ShellVibeIconButton(
             icon: LucideIcons.play,
             tooltip: 'Restart transfer from the beginning',
@@ -45,8 +42,7 @@ class TransferRowActions extends ConsumerWidget {
           )
         else if ((item.status == TransferStatus.failed ||
                 item.status == TransferStatus.cancelled) &&
-            client != null &&
-            sameConnection)
+            client != null)
           ShellVibeIconButton(
             icon: LucideIcons.refreshCw,
             tooltip: 'Retry transfer',

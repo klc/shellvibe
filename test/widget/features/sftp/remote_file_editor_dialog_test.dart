@@ -9,7 +9,7 @@ import '../../../support/shad_material_app.dart';
 
 class _FailingSaveNotifier extends SftpNotifier {
   @override
-  SftpState build() => const SftpState();
+  SftpState build(String? sessionId) => const SftpState();
 
   @override
   Future<String> readRemoteFileContent(String path) async => 'remote';
@@ -29,10 +29,11 @@ void main() {
 
     await tester.pumpWidget(
       ProviderScope(
-        overrides: [sftpProvider.overrideWith(_FailingSaveNotifier.new)],
+        overrides: [sftpProvider('tab').overrideWith(_FailingSaveNotifier.new)],
         child: shadMaterialApp(
           home: const Scaffold(
             body: RemoteFileEditorDialog(
+              sessionId: 'tab',
               fileItem: SftpFileItem(
                 name: 'a.txt',
                 path: '/a.txt',

@@ -245,7 +245,7 @@ final class TunnelsNotifierProvider
   }
 }
 
-String _$tunnelsNotifierHash() => r'1f9d662229104f3d566d3c0b28dee887f0b797a9';
+String _$tunnelsNotifierHash() => r'4806947aa143f9e9f75e43af377c700cb9f60185';
 
 abstract class _$TunnelsNotifier extends $Notifier<TunnelsState> {
   TunnelsState build();

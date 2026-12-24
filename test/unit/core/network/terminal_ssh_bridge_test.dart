@@ -3,6 +3,10 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dartssh2/dartssh2.dart';
+// ignore: implementation_imports
+import 'package:dartssh2/src/message/msg_channel.dart';
+// ignore: implementation_imports
+import 'package:dartssh2/src/ssh_channel.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shellvibe/core/network/coalescing_terminal_writer.dart';
 import 'package:shellvibe/core/network/terminal_ssh_bridge.dart';
@@ -39,7 +43,12 @@ class FakeSSHSession implements SSHSession {
   }
 
   @override
-  void resizeTerminal(int width, int height, [int pixelWidth = 0, int pixelHeight = 0]) {
+  void resizeTerminal(
+    int width,
+    int height, [
+    int pixelWidth = 0,
+    int pixelHeight = 0,
+  ]) {
     if (throwOnResize) throw StateError('resize refused');
     resizedWidth = width;
     resizedHeight = height;
@@ -125,7 +134,10 @@ void main() {
 
       await Future.delayed(const Duration(milliseconds: 50));
 
-      expect(terminal.buffer.lines[0].toString(), contains('Hello Remote Server!'));
+      expect(
+        terminal.buffer.lines[0].toString(),
+        contains('Hello Remote Server!'),
+      );
       completer.complete();
     });
 
@@ -134,36 +146,48 @@ void main() {
 
       await Future.delayed(const Duration(milliseconds: 50));
 
-      expect(terminal.buffer.lines[0].toString(), contains('Permission denied'));
+      expect(
+        terminal.buffer.lines[0].toString(),
+        contains('Permission denied'),
+      );
     });
 
-    test('terminal.onResize invokes session.resizeTerminal with cols and rows', () {
-      expect(terminal.onResize, isNotNull);
+    test(
+      'terminal.onResize invokes session.resizeTerminal with cols and rows',
+      () {
+        expect(terminal.onResize, isNotNull);
 
-      terminal.onResize!(120, 40, 1024, 768);
+        terminal.onResize!(120, 40, 1024, 768);
 
-      expect(session.resizedWidth, equals(120));
-      expect(session.resizedHeight, equals(40));
-    });
+        expect(session.resizedWidth, equals(120));
+        expect(session.resizedHeight, equals(40));
+      },
+    );
 
-    test('dispose cancels subscriptions and detaches terminal callbacks', () async {
-      await bridge.dispose(closeSession: true);
+    test(
+      'dispose cancels subscriptions and detaches terminal callbacks',
+      () async {
+        await bridge.dispose(closeSession: true);
 
-      expect(bridge.isDisposed, isTrue);
-      expect(terminal.onOutput, isNull);
-      expect(terminal.onResize, isNull);
-      expect(session.isClosed, isTrue);
-    });
+        expect(bridge.isDisposed, isTrue);
+        expect(terminal.onOutput, isNull);
+        expect(terminal.onResize, isNull);
+        expect(session.isClosed, isTrue);
+      },
+    );
 
-    test('UTF-8 decoder handles multi-byte split Turkish characters across chunks', () async {
-      // 'ğ' in UTF-8 is [0xC4, 0x9F]
-      session.emitBytes(Uint8List.fromList([0xC4]));
-      await Future.delayed(const Duration(milliseconds: 20));
-      session.emitBytes(Uint8List.fromList([0x9F]));
-      await Future.delayed(const Duration(milliseconds: 50));
+    test(
+      'UTF-8 decoder handles multi-byte split Turkish characters across chunks',
+      () async {
+        // 'ğ' in UTF-8 is [0xC4, 0x9F]
+        session.emitBytes(Uint8List.fromList([0xC4]));
+        await Future.delayed(const Duration(milliseconds: 20));
+        session.emitBytes(Uint8List.fromList([0x9F]));
+        await Future.delayed(const Duration(milliseconds: 50));
 
-      expect(terminal.buffer.lines[0].toString(), contains('ğ'));
-    });
+        expect(terminal.buffer.lines[0].toString(), contains('ğ'));
+      },
+    );
 
     test('onDone writes session closed message and disposes bridge', () async {
       session.emitStdout('stdout end');
@@ -178,34 +202,40 @@ void main() {
       expect(bridge.isDisposed, isTrue);
     });
 
-    test('stdout closure does not dispose bridge until stderr also closes', () async {
-      session.emitStdout('stdout message');
-      await Future.delayed(const Duration(milliseconds: 50));
-      expect(terminal.buffer.getText(), contains('stdout message'));
+    test(
+      'stdout closure does not dispose bridge until stderr also closes',
+      () async {
+        session.emitStdout('stdout message');
+        await Future.delayed(const Duration(milliseconds: 50));
+        expect(terminal.buffer.getText(), contains('stdout message'));
 
-      // Close stdout stream only
-      session.closeStdout();
-      await Future.delayed(const Duration(milliseconds: 50));
+        // Close stdout stream only
+        session.closeStdout();
+        await Future.delayed(const Duration(milliseconds: 50));
 
-      // Bridge should NOT be disposed yet
-      expect(bridge.isDisposed, isFalse);
+        // Bridge should NOT be disposed yet
+        expect(bridge.isDisposed, isFalse);
 
-      // Stderr should still write to terminal after stdout is closed
-      session.emitStderr('stderr message after stdout closed');
-      await Future.delayed(const Duration(milliseconds: 50));
-      expect(terminal.buffer.getText(), contains('stderr message after stdout closed'));
+        // Stderr should still write to terminal after stdout is closed
+        session.emitStderr('stderr message after stdout closed');
+        await Future.delayed(const Duration(milliseconds: 50));
+        expect(
+          terminal.buffer.getText(),
+          contains('stderr message after stdout closed'),
+        );
 
-      // Close stderr stream as well
-      session.closeStderr();
-      await Future.delayed(const Duration(milliseconds: 50));
+        // Close stderr stream as well
+        session.closeStderr();
+        await Future.delayed(const Duration(milliseconds: 50));
 
-      // Now bridge should be disposed after both streams are closed
-      expect(bridge.isDisposed, isTrue);
-      expect(
-        terminal.buffer.getText(),
-        contains('[Session closed / Process exited]'),
-      );
-    });
+        // Now bridge should be disposed after both streams are closed
+        expect(bridge.isDisposed, isTrue);
+        expect(
+          terminal.buffer.getText(),
+          contains('[Session closed / Process exited]'),
+        );
+      },
+    );
 
     test('terminal replies go to their own session, never broadcast', () async {
       final otherSession = FakeSSHSession();
@@ -341,31 +371,35 @@ void _pacedWriteTests() {
       expect(writer.writes, equals(['out err']));
     });
 
-    test('status messages queue behind output instead of jumping ahead',
-        () async {
-      session.throwOnResize = true;
-      session.emitStdout('output-first');
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+    test(
+      'status messages queue behind output instead of jumping ahead',
+      () async {
+        session.throwOnResize = true;
+        session.emitStdout('output-first');
+        await Future<void>.delayed(const Duration(milliseconds: 20));
 
-      bridge.resizeTerminal(80, 24, 0, 0);
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+        bridge.resizeTerminal(80, 24, 0, 0);
+        await Future<void>.delayed(const Duration(milliseconds: 20));
 
-      // The error text went through the writer, so it cannot overtake output
-      // the remote sent earlier and still sitting in the queue.
-      expect(writer.writes.first, equals('output-first'));
-      expect(writer.writes.last, contains('SSH resize error'));
-    });
+        // The error text went through the writer, so it cannot overtake output
+        // the remote sent earlier and still sitting in the queue.
+        expect(writer.writes.first, equals('output-first'));
+        expect(writer.writes.last, contains('SSH resize error'));
+      },
+    );
 
-    test('dispose flushes the writer so queued output is not dropped',
-        () async {
-      session.emitStdout('kept');
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+    test(
+      'dispose flushes the writer so queued output is not dropped',
+      () async {
+        session.emitStdout('kept');
+        await Future<void>.delayed(const Duration(milliseconds: 20));
 
-      await bridge.dispose(closeSession: false);
+        await bridge.dispose(closeSession: false);
 
-      expect(writer.flushCount, greaterThan(0));
-      expect(terminal.buffer.lines[0].toString(), contains('kept'));
-    });
+        expect(writer.flushCount, greaterThan(0));
+        expect(terminal.buffer.lines[0].toString(), contains('kept'));
+      },
+    );
   });
 
   test('stdout is paused while the paced writer holds a backlog', () async {
@@ -397,16 +431,23 @@ void _pacedWriteTests() {
     }
     await pumpEventQueue();
 
-    expect(writer.pendingChunks,
-        greaterThan(TerminalSSHBridge.maxPendingChunks));
-    expect(session.stdoutPaused, isTrue,
-        reason: 'stdout paused while the backlog is over the limit');
+    expect(
+      writer.pendingChunks,
+      greaterThan(TerminalSSHBridge.maxPendingChunks),
+    );
+    expect(
+      session.stdoutPaused,
+      isTrue,
+      reason: 'stdout paused while the backlog is over the limit',
+    );
 
     // Once the pacer works its way through, reading resumes and nothing is
     // lost.
-    for (var i = 0;
-        i < 100 && (session.stdoutPaused || writer.hasPendingOutput);
-        i++) {
+    for (
+      var i = 0;
+      i < 100 && (session.stdoutPaused || writer.hasPendingOutput);
+      i++
+    ) {
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
     expect(session.stdoutPaused, isFalse);
@@ -418,6 +459,77 @@ void _pacedWriteTests() {
 
     await bridge.dispose(closeSession: false);
     session.close();
+  });
+
+  group('tells a dropped connection from an exited shell', () {
+    // The real session over a real channel: dartssh2 ends the streams the
+    // same way for both.
+    late SSHChannelController channel;
+    late TerminalSSHBridge bridge;
+    late Terminal terminal;
+    var connectionClosed = false;
+    bool? lost;
+
+    setUp(() {
+      connectionClosed = false;
+      lost = null;
+      channel = SSHChannelController(
+        localId: 0,
+        localMaximumPacketSize: 32768,
+        localInitialWindowSize: 1 << 21,
+        remoteId: 0,
+        remoteMaximumPacketSize: 32768,
+        remoteInitialWindowSize: 1 << 21,
+        sendMessage: (_) {},
+      );
+      terminal = Terminal();
+      bridge = TerminalSSHBridge(
+        terminal: terminal,
+        session: SSHSession(channel.channel),
+        isConnectionClosed: () => connectionClosed,
+        onClosed: () => lost = bridge.connectionLost,
+        writerOverride: CoalescingTerminalWriter(
+          PacedTerminalWriter(terminal),
+          waitForFrame: () async {},
+        ),
+      );
+    });
+
+    void exitStatus() => channel.handleMessage(
+      SSH_Message_Channel_Request.exitStatus(
+        recipientChannel: 0,
+        exitStatus: 0,
+      ),
+    );
+
+    test('the connection ends under a running shell', () async {
+      // What SSHClient does to its channels when the socket closes.
+      connectionClosed = true;
+      channel.destroy();
+      await pumpEventQueue();
+
+      expect(lost, isTrue);
+      expect(terminal.buffer.getText(), contains('[Connection lost]'));
+      expect(terminal.buffer.getText(), isNot(contains('Session closed')));
+    });
+
+    test('the shell exits and takes the connection with it', () async {
+      exitStatus();
+      connectionClosed = true;
+      channel.destroy();
+      await pumpEventQueue();
+
+      expect(lost, isFalse);
+      expect(terminal.buffer.getText(), contains('[Session closed'));
+    });
+
+    test('a server that reports no exit status closes the shell', () async {
+      channel.handleMessage(SSH_Message_Channel_Close(recipientChannel: 0));
+      await pumpEventQueue();
+
+      expect(lost, isFalse);
+      expect(terminal.buffer.getText(), contains('[Session closed'));
+    });
   });
 
   test('dispose drops queued output only when told to', () async {

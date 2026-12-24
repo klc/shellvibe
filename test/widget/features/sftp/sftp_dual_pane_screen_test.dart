@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:dartssh2/dartssh2.dart';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:material_ui/material_ui.dart';
@@ -7,7 +9,6 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:shellvibe/app/widgets/window_chrome_frame.dart';
 import 'package:shellvibe/app/window/window_chrome.dart';
-import 'package:shellvibe/core/network/ssh_session_manager.dart';
 import 'package:shellvibe/features/sftp/domain/models/sftp_file_item.dart';
 import 'package:shellvibe/features/sftp/presentation/providers/sftp_providers.dart';
 import 'package:shellvibe/features/sftp/presentation/screens/sftp_dual_pane_screen.dart';
@@ -16,16 +17,17 @@ import 'package:shellvibe/features/terminal/presentation/notifiers/terminal_tabs
 import 'package:window_manager/window_manager.dart';
 import 'package:xterm3/xterm.dart';
 
+import '../../../support/fake_sftp.dart';
 import '../../../support/shad_material_app.dart';
 
 /// Serves one local row and records what is deleted.
-class _FakeSftpNotifier extends SftpNotifier {
+class _FakeLocalFiles extends LocalFilesNotifier {
   final deleted = <String>[];
 
   @override
-  SftpState build() => const SftpState(
-    localPath: '/tmp',
-    localFiles: [
+  LocalFilesState build() => const LocalFilesState(
+    path: '/tmp',
+    files: [
       SftpFileItem(
         name: 'notes.txt',
         path: '/tmp/notes.txt',
@@ -57,81 +59,56 @@ const _photos = SftpFileItem(
   isDirectory: true,
 );
 
-/// Local rows to act on; records uploads, and fails deletes on demand.
+/// Records uploads.
 class _OpsNotifier extends SftpNotifier {
   bool remoteExists = false;
   final uploaded = <String>[];
 
   @override
-  SftpState build() =>
-      const SftpState(localPath: '/tmp', localFiles: [_photos, _notes]);
+  SftpState build(String? sessionId) => const SftpState();
 
   @override
-  Future<bool> uploadWouldOverwrite(String localPath) async => remoteExists;
+  Future<bool> uploadWouldOverwrite(
+    String localPath,
+    String remoteDirectory,
+  ) async => remoteExists;
 
   @override
-  void uploadLocalItem(String localPath) => uploaded.add(localPath);
+  void uploadLocalItem(String localPath, String remoteDirectory) =>
+      uploaded.add(localPath);
+}
+
+/// Local rows to act on, whose deletes fail.
+class _LocalRows extends LocalFilesNotifier {
+  @override
+  LocalFilesState build() =>
+      const LocalFilesState(path: '/tmp', files: [_photos, _notes]);
 
   @override
   Future<void> deleteLocalItem(SftpFileItem item) async =>
       throw Exception('Permission denied');
 }
 
-class _FakeSftp implements SftpClient {
-  bool closed = false;
-
-  @override
-  Stream<List<SftpName>> readdir(String path) => const Stream.empty();
-
-  @override
-  Future<void> close() async => closed = true;
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
-/// An SSH connection that hands out a new SFTP channel per request.
-class _FakeSsh implements SSHClient {
-  final channels = <_FakeSftp>[];
-
-  @override
-  bool get isClosed => false;
-
-  @override
-  Future<SftpClient> sftp() async {
-    final channel = _FakeSftp();
-    channels.add(channel);
-    return channel;
-  }
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
-class _FakeSession implements SSHSessionManager {
-  _FakeSession(this.client);
-
-  @override
-  final SSHClient client;
-
-  @override
-  bool get isConnected => true;
-
-  @override
-  Stream<SSHClient?> get clientChanges => const Stream.empty();
-
-  @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
-}
-
 class _FakeTabs extends TerminalTabsNotifier {
-  _FakeTabs(this.tab);
+  _FakeTabs(this.tabs);
 
-  final TerminalTabSession tab;
+  final List<TerminalTabSession> tabs;
 
   @override
-  TerminalTabsState build() => TerminalTabsState(tabs: [tab]);
+  TerminalTabsState build() => TerminalTabsState(tabs: tabs);
+
+  /// What a retitled tab or any other change to the strip does.
+  void emit() => state = state.copyWith(tabs: [...state.tabs]);
 }
+
+TerminalTabSession _tab(String id, String title, SSHClient? client) =>
+    TerminalTabSession(
+      id: id,
+      title: title,
+      sessionType: TerminalSessionType.ssh,
+      terminal: Terminal(),
+      isConnected: client != null,
+    )..sshSessionManager = FakeSession(client);
 
 Widget _app(Widget home) => shadMaterialApp(home: home);
 
@@ -144,7 +121,10 @@ void main() {
       final fake = _OpsNotifier();
       await tester.pumpWidget(
         ProviderScope(
-          overrides: [sftpProvider.overrideWith(() => fake)],
+          overrides: [
+            sftpProvider(null).overrideWith(() => fake),
+            localFilesProvider.overrideWith(_LocalRows.new),
+          ],
           child: _app(const SftpDualPaneScreen(hostLabel: 'Test Server')),
         ),
       );
@@ -272,16 +252,12 @@ void main() {
     tester.view.physicalSize = const Size(1440, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(() => tester.view.resetPhysicalSize());
-    final ssh = _FakeSsh();
-    final tab = TerminalTabSession(
-      id: 'tab-1',
-      title: 'prod',
-      sessionType: TerminalSessionType.ssh,
-      terminal: Terminal(),
-      isConnected: true,
-    )..sshSessionManager = _FakeSession(ssh);
+    final ssh = FakeSsh();
+    final tab = _tab('tab-1', 'prod', ssh);
     final container = ProviderContainer(
-      overrides: [terminalTabsProvider.overrideWith(() => _FakeTabs(tab))],
+      overrides: [
+        terminalTabsProvider.overrideWith(() => _FakeTabs([tab])),
+      ],
     );
     addTearDown(container.dispose);
 
@@ -294,14 +270,228 @@ void main() {
 
     await show(const SftpDualPaneScreen(sessionTabId: 'tab-1'));
     expect(ssh.channels, hasLength(1));
-    expect(container.read(sftpProvider).remoteClient, same(ssh.channels[0]));
+    expect(
+      container.read(sftpProvider('tab-1')).remoteClient,
+      same(ssh.channels[0]),
+    );
 
     await show(const SizedBox());
     await show(const SftpDualPaneScreen(sessionTabId: 'tab-1'));
 
     expect(ssh.channels, hasLength(1));
     expect(ssh.channels[0].closed, isFalse);
-    expect(container.read(sftpProvider).remoteHostLabel, 'prod');
+    expect(container.read(sftpProvider('tab-1')).remoteHostLabel, 'prod');
+  });
+
+  group('over real sessions', () {
+    late List<TerminalTabSession> tabs;
+    late _FakeTabs strip;
+    late ProviderContainer container;
+
+    Future<void> settle(WidgetTester tester) async {
+      for (var i = 0; i < 8; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
+
+    Future<void> show(WidgetTester tester, String tabId) async {
+      await tester.pumpWidget(
+        UncontrolledProviderScope(
+          container: container,
+          child: _app(SftpDualPaneScreen(sessionTabId: tabId)),
+        ),
+      );
+      await settle(tester);
+    }
+
+    void start(WidgetTester tester, List<TerminalTabSession> open) {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      tabs = open;
+      strip = _FakeTabs(tabs);
+      container = ProviderContainer(
+        overrides: [
+          terminalTabsProvider.overrideWith(() => strip),
+          localFilesProvider.overrideWith(_LocalRows.new),
+        ],
+      );
+      addTearDown(container.dispose);
+    }
+
+    Future<void> fileAction(
+      WidgetTester tester,
+      String file,
+      String action,
+    ) async {
+      final row = find.ancestor(
+        of: find.text(file),
+        matching: find.byType(InkWell),
+      );
+      await tester.tap(
+        find.descendant(
+          of: row.first,
+          matching: find.byTooltip('File actions'),
+        ),
+      );
+      await settle(tester);
+      await tester.tap(find.text(action));
+      await settle(tester);
+    }
+
+    testWidgets('a session still connecting never shows another one\'s files', (
+      tester,
+    ) async {
+      final prod = FakeSftp({
+        '/': ['prod.conf'],
+      });
+      start(tester, [
+        _tab('a', 'prod-A', FakeSsh(() => prod)),
+        _tab('b', 'staging-B', null),
+      ]);
+      await show(tester, 'a');
+      expect(find.text('prod.conf'), findsOneWidget);
+
+      // The same screen, now for the other tab.
+      await show(tester, 'b');
+      expect(find.text('Files · staging-B'), findsOneWidget);
+      expect(find.text('prod.conf'), findsNothing);
+      expect(find.text('remote disconnected'), findsOneWidget);
+
+      // And A is as it was left.
+      await show(tester, 'a');
+      expect(find.text('prod.conf'), findsOneWidget);
+      expect(prod.closed, isFalse);
+    });
+
+    testWidgets('a dialog answered after the tab changed acts on its own tab', (
+      tester,
+    ) async {
+      final a = FakeSftp({
+        '/': ['shared.conf'],
+      });
+      final b = FakeSftp({
+        '/': ['shared.conf'],
+      });
+      start(tester, [
+        _tab('a', 'prod-A', FakeSsh(() => a)),
+        _tab('b', 'staging-B', FakeSsh(() => b)),
+      ]);
+      await show(tester, 'a');
+      await fileAction(tester, 'shared.conf', 'Delete');
+      await show(tester, 'b');
+      await tester.tap(find.byKey(const Key('sftp_delete_confirm')));
+      await settle(tester);
+
+      expect(a.ops, ['remove /shared.conf']);
+      expect(b.ops, isEmpty);
+    });
+
+    testWidgets('dropped files all go to the folder they were dropped on', (
+      tester,
+    ) async {
+      final client = FakeSftp({'/': [], '/other': []});
+      start(tester, [_tab('a', 'prod-A', FakeSsh(() => client))]);
+      await show(tester, 'a');
+
+      final gate = client.statGate = Completer<void>();
+      tester.widget<DropTarget>(find.byType(DropTarget)).onDragDone!(
+        DropDoneDetails(
+          files: [
+            for (final name in ['1.txt', '2.txt', '3.txt'])
+              DropItemFile('/missing/$name'),
+          ],
+          localPosition: Offset.zero,
+          globalPosition: Offset.zero,
+        ),
+      );
+      await tester.pump();
+      await container
+          .read(sftpProvider('a').notifier)
+          .loadRemoteDirectory('/other');
+      gate.complete();
+      await settle(tester);
+
+      expect(client.ops, ['stat /1.txt', 'stat /2.txt', 'stat /3.txt']);
+      expect(
+        container
+            .read(sftpTransferQueueWorkerProvider)
+            .queueList
+            .map((item) => item.destinationPath),
+        ['/1.txt', '/2.txt', '/3.txt'],
+      );
+    });
+
+    testWidgets('renaming onto an existing file asks first', (tester) async {
+      final client = FakeSftp({
+        '/': ['a.txt', 'b.txt'],
+      });
+      start(tester, [_tab('a', 'prod-A', FakeSsh(() => client))]);
+      await show(tester, 'a');
+
+      Future<void> rename() async {
+        await fileAction(tester, 'a.txt', 'Rename');
+        await tester.enterText(find.byType(ShadInput).last, 'b.txt');
+        await tester.tap(find.text('Rename').last);
+        await settle(tester);
+        expect(find.text('Replace b.txt?'), findsOneWidget);
+      }
+
+      await rename();
+      await tester.tap(find.text('Cancel'));
+      await settle(tester);
+      expect(client.ops, ['lstat /b.txt']);
+
+      await rename();
+      await tester.tap(find.byKey(const Key('sftp_overwrite_confirm')));
+      await settle(tester);
+      expect(client.ops.last, 'rename /a.txt /b.txt');
+    });
+
+    testWidgets('typing a filter keeps the listing error on screen', (
+      tester,
+    ) async {
+      final client = FakeSftp({
+        '/': ['x.txt'],
+      });
+      start(tester, [_tab('a', 'prod-A', FakeSsh(() => client))]);
+      await show(tester, 'a');
+      await container
+          .read(sftpProvider('a').notifier)
+          .loadRemoteDirectory('/gone');
+      await settle(tester);
+      expect(find.textContaining('Failed to list'), findsOneWidget);
+
+      await tester.enterText(find.byType(EditableText).first, 'x');
+      await settle(tester);
+
+      expect(find.textContaining('Failed to list'), findsOneWidget);
+      expect(find.text('x.txt'), findsNothing);
+    });
+
+    testWidgets('a server without SFTP is reported, and Refresh tries again', (
+      tester,
+    ) async {
+      var answers = false;
+      final ssh = FakeSsh(() => FakeSftp()..answers = answers);
+      start(tester, [_tab('a', 'router', ssh)]);
+      await show(tester, 'a');
+      // Other tabs changing must neither restart the wait nor open more.
+      for (var i = 0; i < 6; i++) {
+        strip.emit();
+        await tester.pump(const Duration(seconds: 2));
+      }
+      await settle(tester);
+
+      expect(find.textContaining('SFTP may be turned off'), findsOneWidget);
+      expect(ssh.channels, hasLength(1));
+      expect(ssh.channels.single.closed, isTrue);
+
+      answers = true;
+      await tester.tap(find.byTooltip('Refresh All'));
+      await settle(tester);
+      expect(find.text('remote connected'), findsOneWidget);
+    });
   });
 
   group('SftpDualPaneScreen Widget Tests', () {
@@ -510,11 +700,11 @@ void main() {
       tester.view.physicalSize = const Size(1440, 900);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(() => tester.view.resetPhysicalSize());
-      final fake = _FakeSftpNotifier();
+      final fake = _FakeLocalFiles();
 
       await tester.pumpWidget(
         ProviderScope(
-          overrides: [sftpProvider.overrideWith(() => fake)],
+          overrides: [localFilesProvider.overrideWith(() => fake)],
           child: ShadTheme(
             data: ShadThemeData(
               colorScheme: const ShadSlateColorScheme.light(),

@@ -140,7 +140,7 @@ class TerminalSessionConnector {
         '${config.username}@${config.hostname}:${config.port}\x1b[0m...\r\n',
       );
 
-      await sessionManager.connect(config, viaClient: viaClient);
+      final client = await sessionManager.connect(config, viaClient: viaClient);
       // The tab can be closed while the handshake is in flight. Its dispose
       // ran with nothing to close, so what just came up is torn down here;
       // otherwise the socket and keep-alive timer keep running against a tab
@@ -167,10 +167,17 @@ class TerminalSessionConnector {
           return;
         }
 
-        final bridge = TerminalSSHBridge(
+        late final TerminalSSHBridge bridge;
+        bridge = TerminalSSHBridge(
           terminal: terminal,
           session: sshSession,
-          onClosed: () => _handleRemoteExit(tab),
+          isConnectionClosed: () => client.isClosed,
+          onClosed: () => _handleSessionEnd(
+            tab,
+            bridge.connectionLost
+                ? TerminalDisconnectCause.connectionLost
+                : TerminalDisconnectCause.remoteExit,
+          ),
         );
 
         tab.sshBridge = bridge;
@@ -266,7 +273,8 @@ class TerminalSessionConnector {
         session: transport,
         predictionEngine: tab.moshPredictionEngine,
         onPredictionChanged: tab.refreshMoshPredictionText,
-        onClosed: () => _handleRemoteExit(tab),
+        onClosed: () =>
+            _handleSessionEnd(tab, TerminalDisconnectCause.remoteExit),
       );
       tab.moshBridge = bridge;
       // Same first-layout gap as the SSH branch: the view sized the terminal
@@ -466,22 +474,24 @@ class TerminalSessionConnector {
     if (!tab.isConnected) return;
     if (!tabIsOpen(tab.id)) return;
     _markTabDisconnected(tab, TerminalDisconnectCause.connectionLost);
+    tab.terminal.write('\r\n\x1b[1;31m[Connection lost]\x1b[0m\r\n');
   }
 
   /// Reacts to the bridge's remote streams ending: the shell on the other side
-  /// exited. That is an ordinary end to a session, so it is recorded as such
-  /// and not reported as a failure — the bridge has already written its own
-  /// `[Session closed / Process exited]` notice to the buffer.
-  void _handleRemoteExit(TerminalTabSession tab) {
+  /// exited, an ordinary end to a session and not reported as a failure, or
+  /// the connection under it dropped. The bridge has already written which
+  /// one to the buffer.
+  void _handleSessionEnd(
+    TerminalTabSession tab,
+    TerminalDisconnectCause cause,
+  ) {
     if (!tab.isConnected) return;
     if (!tabIsOpen(tab.id)) return;
-    _markTabDisconnected(tab, TerminalDisconnectCause.remoteExit);
+    _markTabDisconnected(tab, cause);
   }
 
   /// Flips [tab] to the disconnected state, detaches its bridge, and records
-  /// [cause] so the view can offer a reconnect with the right tone. Only a
-  /// dropped transport is announced in the terminal buffer; a remote exit was
-  /// already announced by the bridge.
+  /// [cause] so the view can offer a reconnect with the right tone.
   void _markTabDisconnected(
     TerminalTabSession tab,
     TerminalDisconnectCause cause,
@@ -494,9 +504,6 @@ class TerminalSessionConnector {
     unawaited(tab.moshBridge?.dispose(closeSession: true) ?? Future.value());
     tab.moshBridge = null;
     tab.moshLinkState = null;
-    if (cause == TerminalDisconnectCause.connectionLost) {
-      tab.terminal.write('\r\n\x1b[1;31m[Connection lost]\x1b[0m\r\n');
-    }
     // Neither a drop nor an exited shell closes the client: the keep-alive
     // only flagged the drop, and the bridge only ended the shell's channel.
     // The client, its socket and the jump hops (with their own keep-alive

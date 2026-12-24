@@ -177,7 +177,8 @@ final class DeviceLinkServer {
   final DeviceLinkPairedDeviceRemover? pairedDeviceRemover;
   final DeviceLinkPairingCompletedCallback? onPairingCompleted;
 
-  /// How long a connection may stay open before it says hello.
+  /// How long a connection may stay open before the peer has authenticated:
+  /// a paired device by its secret, a new one by the pairing token.
   final Duration helloTimeout;
 
   /// Most WebSocket connections one remote address may hold at a time.
@@ -324,8 +325,9 @@ final class DeviceLinkServer {
       // more than [deviceLinkMaxBinaryFrameLength] before buffering it, and
       // with compression off a small frame cannot inflate into a large one.
       // The cap is per frame, not per message: a peer can still fragment one
-      // message across many frames, which the hello timeout and the
-      // per-address connection limit bound in time and in count.
+      // message across many frames, and dart:io holds them all until the last
+      // one. [helloTimeout], which runs until the peer has authenticated, and
+      // the per-address connection limit bound that in time and in count.
       //
       // The WebSocket owns the upgraded HTTP sink after upgrade.
       // ignore: close_sinks
@@ -484,6 +486,9 @@ final class DeviceLinkServer {
       );
       return;
     }
+    // The one-time token vouches for the peer. Storing the pairing hashes
+    // secrets, which can take longer than the timer has left.
+    connection._helloTimer?.cancel();
     final secret = base64UrlNoPad(secureRandomBytes(32));
     final deviceId = connection.deviceId!;
     try {
@@ -785,15 +790,17 @@ final class DeviceLinkServerConnection {
     _deviceId = deviceId;
     _deviceName = deviceName;
     _helloReceived = true;
-    _helloTimer?.cancel();
   }
 
   /// The peer proved it holds a paired-device secret, or was just issued one.
-  void _markAuthenticated() => _authenticated = true;
+  void _markAuthenticated() {
+    _authenticated = true;
+    _helloTimer?.cancel();
+  }
 
   void _listen() {
     _helloTimer = Timer(_server.helloTimeout, () {
-      if (!_helloReceived) unawaited(close());
+      if (!_authenticated) unawaited(close());
     });
     _subscription = _socket.listen(
       (Object? message) {
