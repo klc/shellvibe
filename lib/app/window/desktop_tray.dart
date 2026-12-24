@@ -40,34 +40,33 @@ bool? debugTrayInterceptsCloseOverride;
 @visibleForTesting
 bool? debugTrayHostAvailableOverride;
 
-Future<bool>? _linuxTrayHost;
+bool _linuxTrayHostSeen = false;
 
 /// Whether anything will show the tray icon. On Linux the icon is a
 /// StatusNotifierItem, and tray_manager's setIcon succeeds with nothing to
 /// host it (stock GNOME): the window then hid behind an icon nobody could see.
-/// So the item's host is asked for on D-Bus, once per run. Where `dbus-send`
-/// cannot be run there is no telling, and the icon is tried as before.
-Future<bool> _trayHostAvailable() {
+/// So the item's host is asked for on D-Bus, until it is there: at login it
+/// can start after the app does. Where `dbus-send` cannot be run there is no
+/// telling, and the icon is tried as before.
+Future<bool> trayHostAvailable() async {
   final override = debugTrayHostAvailableOverride;
-  if (override != null) return Future.value(override);
-  if (!Platform.isLinux) return Future.value(true);
-  return _linuxTrayHost ??= () async {
-    try {
-      final result = await Process.run('dbus-send', [
-        '--session',
-        '--dest=org.freedesktop.DBus',
-        '--type=method_call',
-        '--print-reply',
-        '/org/freedesktop/DBus',
-        'org.freedesktop.DBus.NameHasOwner',
-        'string:org.kde.StatusNotifierWatcher',
-      ]);
-      return result.exitCode == 0 &&
-          '${result.stdout}'.contains('boolean true');
-    } on ProcessException {
-      return true;
-    }
-  }();
+  if (override != null) return override;
+  if (!Platform.isLinux || _linuxTrayHostSeen) return true;
+  try {
+    final result = await Process.run('dbus-send', [
+      '--session',
+      '--dest=org.freedesktop.DBus',
+      '--type=method_call',
+      '--print-reply',
+      '/org/freedesktop/DBus',
+      'org.freedesktop.DBus.NameHasOwner',
+      'string:org.kde.StatusNotifierWatcher',
+    ]);
+    return _linuxTrayHostSeen =
+        result.exitCode == 0 && '${result.stdout}'.contains('boolean true');
+  } on ProcessException {
+    return true;
+  }
 }
 
 /// Puts ShellVibe in the system tray (the menu bar on macOS) and, where the
@@ -160,7 +159,7 @@ class _DesktopTrayHostState extends ConsumerState<DesktopTrayHost>
 
   Future<void> _apply() async {
     if (!mounted) return;
-    final enabled = _enabled && (_trayShown || await _trayHostAvailable());
+    final enabled = _enabled && (_trayShown || await trayHostAvailable());
     if (!mounted) return;
 
     // Always intercepted where closing the window ends the process: a close

@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:window_manager/window_manager.dart';
 
 import 'package:shellvibe/app/app.dart';
+import 'package:shellvibe/app/window/desktop_tray.dart';
 import 'package:shellvibe/app/window/launch_at_login.dart';
 import 'package:shellvibe/app/window/single_instance.dart';
 import 'package:shellvibe/app/window/start_hidden.dart';
@@ -81,6 +82,7 @@ Future<bool> _resolveStartHidden(List<String> args) async {
       ).loadSettings();
       return settings.keepRunningInTray;
     },
+    trayHostAvailable: trayHostAvailable,
   );
 }
 

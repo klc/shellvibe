@@ -6,7 +6,8 @@
 # Runtime dependencies are the system libraries the Flutter bundle links against
 # but does not carry: GTK 3 (Flutter's Linux embedder and most plugins),
 # Ayatana AppIndicator (tray_manager) and
-# libsecret (flutter_secure_storage). EGL and GLES are on the list although no
+# libsecret (flutter_secure_storage). xdg-user-dirs is a command, not a
+# library: path_provider runs it to find Documents and Downloads. EGL and GLES are on the list although no
 # binary links them: the engine dlopens both at start and aborts with
 # "Couldn't open libEGL.so.1" when they are absent, which ldd never shows.
 # Each distribution names them differently, hence the overrides. The
@@ -57,6 +58,7 @@ overrides:
       - libsecret-1-0
       - libegl1
       - libgles2
+      - xdg-user-dirs
     # libsecret needs a Secret Service provider to store anything; every
     # desktop ships one, a minimal install may not.
     recommends:
@@ -68,6 +70,7 @@ overrides:
       - libsecret
       - libEGL.so.1()(64bit)
       - libGLESv2.so.2()(64bit)
+      - xdg-user-dirs
   archlinux:
     depends:
       - gtk3
@@ -78,6 +81,7 @@ overrides:
       - ayatana-ido
       - libsecret
       - libglvnd
+      - xdg-user-dirs
 
 rpm:
   summary: Terminal, SSH and SFTP client

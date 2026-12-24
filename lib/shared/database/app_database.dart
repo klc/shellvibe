@@ -567,9 +567,15 @@ class AppDatabase extends _$AppDatabase {
 
 LazyDatabase _openConnection() {
   return LazyDatabase(() async {
+    final home = Platform.environment['HOME'];
     final file = await resolveDatabaseFile(
       supportDir: await getApplicationSupportDirectory(),
-      documentsDir: await getApplicationDocumentsDirectory(),
+      documentsDir: getApplicationDocumentsDirectory,
+      // On Linux path_provider asks the `xdg-user-dir` command, which a
+      // minimal install lacks. This is what it answers by default.
+      documentsFallback: Platform.isLinux && home != null
+          ? Directory(p.join(home, 'Documents'))
+          : null,
     );
     await _restrictToOwner(file);
     return NativeDatabase.createInBackground(file);
@@ -585,16 +591,27 @@ LazyDatabase _openConnection() {
 /// already in application support is never overwritten. If the move cannot
 /// happen, the old file is opened where it is and the move is tried again on
 /// the next launch.
+///
+/// [documentsDir] can fail. It is asked only when there is no database yet,
+/// and [documentsFallback] stands in for it.
 @visibleForTesting
 Future<File> resolveDatabaseFile({
   required Directory supportDir,
-  required Directory documentsDir,
+  required Future<Directory> Function() documentsDir,
+  Directory? documentsFallback,
 }) async {
   final file = File(p.join(supportDir.path, 'shellvibe.sqlite'));
   if (await file.exists()) return file;
+  Directory documents;
+  try {
+    documents = await documentsDir();
+  } on MissingPlatformDirectoryException {
+    if (documentsFallback == null) rethrow;
+    documents = documentsFallback;
+  }
   // `terly2` is the name before the rename to ShellVibe.
   for (final name in const ['shellvibe.sqlite', 'terly2.sqlite']) {
-    final legacy = File(p.join(documentsDir.path, name));
+    final legacy = File(p.join(documents.path, name));
     if (!await legacy.exists()) continue;
     return await _moveDatabase(legacy, file) ? file : legacy;
   }

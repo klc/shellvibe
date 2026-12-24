@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:cryptography/cryptography.dart';
 
 import '../../../core/crypto/encryption_engine.dart';
+import '../../../shared/storage/recoverable_secret_file.dart';
 import '../../../shared/storage/secure_storage_service.dart';
 
 /// Thrown when a secret operation is attempted while a master-password
@@ -75,7 +76,18 @@ class VaultKeyService {
 
   /// True when the key that opens this vault's data is gone. See
   /// [VaultKeyLostException].
+  ///
+  /// A Windows store that neither opens nor has a backup that does counts: a
+  /// reset is the only way past it, and nothing is deleted before one.
   Future<bool> isKeyLost() async {
+    try {
+      return await _isKeyLost();
+    } on SecretStoreUnreadableException {
+      return true;
+    }
+  }
+
+  Future<bool> _isKeyLost() async {
     if (await isMasterPasswordConfigured()) {
       return !await secureStorageService.containsKey(
         key: SecureStorageKeys.wrappedDek,
@@ -276,6 +288,7 @@ class VaultKeyService {
   /// those secrets. The next [getDek] creates a new key.
   Future<void> reset() async {
     lock();
+    await secureStorageService.discardUnreadable();
     await _forgetWrappedKey();
     await secureStorageService.deleteMasterKey();
   }

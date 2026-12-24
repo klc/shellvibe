@@ -9,6 +9,10 @@ import '../../../../app/theme/shellvibe_tokens.dart';
 import '../../../../app/widgets/adaptive_modal.dart';
 import '../../../../app/widgets/shellvibe_ui.dart';
 import '../../../../shared/providers/database_providers.dart';
+import '../../../cloud_backup/presentation/notifiers/cloud_backup_notifier.dart';
+import '../../../cloud_backup/presentation/notifiers/sync_notifier.dart';
+import '../notifiers/identities_notifier.dart';
+import '../notifiers/vault_env_vars_notifier.dart';
 import '../notifiers/vault_notifier.dart';
 
 class VaultUnlockDialog extends ConsumerStatefulWidget {
@@ -232,8 +236,15 @@ class _VaultUnlockDialogState extends ConsumerState<VaultUnlockDialog> {
       builder: (_) => const _ResetVaultDialog(),
     );
     if (confirmed != true || !mounted) return;
+    // The router takes this screen down once the vault is reset.
+    final container = ProviderScope.containerOf(context, listen: false);
     try {
-      await ref.read(vaultProvider.notifier).resetVault();
+      await container.read(vaultProvider.notifier).resetVault();
+      // All four hold what they read under the forgotten key.
+      container.invalidate(syncProvider);
+      container.invalidate(cloudBackupProvider);
+      container.invalidate(identitiesProvider);
+      container.invalidate(vaultEnvVarsProvider);
     } catch (e) {
       if (mounted) setState(() => _error = 'Could not reset the vault: $e');
     }
@@ -292,7 +303,8 @@ class _ResetVaultDialogState extends State<_ResetVaultDialog> {
             'This permanently deletes every password, private key, passphrase '
             'and vault variable stored on this device, and removes the master '
             'password. Hosts, snippets and settings stay. Other synced devices '
-            'keep their own copies. This cannot be undone.',
+            'keep their own copies. Cloud backup and sync have to be set up '
+            'again on this device. This cannot be undone.',
           ),
           const SizedBox(height: 12),
           const Text('Type ${_ResetVaultDialog.confirmation} to confirm.'),

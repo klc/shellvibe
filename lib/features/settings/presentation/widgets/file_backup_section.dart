@@ -24,10 +24,12 @@ class FileBackupSection extends ConsumerStatefulWidget {
 
 class _FileBackupSectionState extends ConsumerState<FileBackupSection> {
   final _masterPasswordController = TextEditingController();
+  final _confirmPasswordController = TextEditingController();
 
   @override
   void dispose() {
     _masterPasswordController.dispose();
+    _confirmPasswordController.dispose();
     super.dispose();
   }
 
@@ -50,6 +52,13 @@ class _FileBackupSectionState extends ConsumerState<FileBackupSection> {
             controller: _masterPasswordController,
             obscureText: true,
             placeholder: const Text('Enter password to encrypt/decrypt backup'),
+          ),
+          const SizedBox(height: 12),
+          ShadInput(
+            key: const Key('backup_confirm_password_field'),
+            controller: _confirmPasswordController,
+            obscureText: true,
+            placeholder: const Text('Repeat the password (export only)'),
           ),
           const Divider(height: 24),
           const BackupScopePicker(target: BackupTarget.file),
@@ -92,6 +101,20 @@ class _FileBackupSectionState extends ConsumerState<FileBackupSection> {
           ),
         ),
       );
+      return;
+    }
+    // Only on the way out: a file already written has to open with whatever
+    // it was written with. The length is the cloud backup's, and for the same
+    // reason: nothing slows down guesses against a file.
+    final problem = password.length < 12
+        ? 'Use at least 12 characters.'
+        : password != _confirmPasswordController.text.trim()
+        ? 'The two passwords do not match.'
+        : null;
+    if (problem != null) {
+      ShadToaster.of(
+        context,
+      ).show(ShadToast.destructive(description: Text(problem)));
       return;
     }
 
@@ -155,17 +178,24 @@ class _FileBackupSectionState extends ConsumerState<FileBackupSection> {
       return;
     }
 
+    // The import runs on when this screen is left or the vault locks over it,
+    // and its rows land either way. What follows them must too, so none of it
+    // may go through a `ref` or a `context` that is gone by then.
+    final container = ProviderScope.containerOf(context, listen: false);
+    final toaster = ShadToaster.of(context);
+    void show(ShadToast toast) {
+      if (toaster.mounted) toaster.show(toast);
+    }
+
     final PickedBackup? picked;
     try {
-      picked = await ref.read(backupFileServiceProvider).pickBackup();
+      picked = await container.read(backupFileServiceProvider).pickBackup();
     } catch (e) {
-      if (mounted) {
-        ShadToaster.of(context).show(
-          ShadToast.destructive(
-            description: Text('Could not read the backup file: $e'),
-          ),
-        );
-      }
+      show(
+        ShadToast.destructive(
+          description: Text('Could not read the backup file: $e'),
+        ),
+      );
       return;
     }
     // Null means the file picker was cancelled.
@@ -173,8 +203,8 @@ class _FileBackupSectionState extends ConsumerState<FileBackupSection> {
     final backupJson = picked.contents.trim();
 
     try {
-      final db = ref.read(appDatabaseProvider);
-      final syncService = ref.read(e2eeCloudSyncServiceProvider);
+      final db = container.read(appDatabaseProvider);
+      final syncService = container.read(e2eeCloudSyncServiceProvider);
       final result = await syncService.importEncryptedBackup(
         backupPackageJson: backupJson,
         db: db,
@@ -189,7 +219,7 @@ class _FileBackupSectionState extends ConsumerState<FileBackupSection> {
       final restoredSettings = result.settings;
       final settingsNotes = restoredSettings == null
           ? const <String>[]
-          : await ref
+          : await container
                 .read(settingsProvider.notifier)
                 .applyRestoredSettings(restoredSettings);
       final notes = [
@@ -201,42 +231,36 @@ class _FileBackupSectionState extends ConsumerState<FileBackupSection> {
       // The import wrote straight to the database; the list notifiers are
       // still holding what they read at startup and would keep showing the old
       // hosts and identities until the app was restarted.
-      invalidateRestoredData(ref.invalidate);
+      invalidateRestoredData(container.invalidate);
 
-      if (mounted) {
-        ShadToaster.of(context).show(
-          result.secretsRecovered
-              ? (result.warning == null
-                    ? ShadToast.new
-                    : ShadToast.destructive)(
-                  description: Text(
-                    [
-                      'Zero-Knowledge Backup Imported & Restored Successfully!',
-                      ...notes,
-                    ].join(' '),
-                  ),
-                )
-              : ShadToast.destructive(
-                  description: Text(
-                    [
-                      if (result.warning == null)
-                        'Backup restored, but stored secrets could not be recovered.',
-                      ...notes,
-                    ].join(' '),
-                  ),
+      show(
+        result.secretsRecovered
+            ? (result.warning == null ? ShadToast.new : ShadToast.destructive)(
+                description: Text(
+                  [
+                    'Zero-Knowledge Backup Imported & Restored Successfully!',
+                    ...notes,
+                  ].join(' '),
                 ),
-        );
-      }
+              )
+            : ShadToast.destructive(
+                description: Text(
+                  [
+                    if (result.warning == null)
+                      'Backup restored, but stored secrets could not be recovered.',
+                    ...notes,
+                  ].join(' '),
+                ),
+              ),
+      );
     } catch (e) {
-      if (mounted) {
-        ShadToaster.of(context).show(
-          ShadToast.destructive(
-            description: Text(
-              'Import failed (wrong password or corrupted backup): $e',
-            ),
+      show(
+        ShadToast.destructive(
+          description: Text(
+            'Import failed (wrong password or corrupted backup): $e',
           ),
-        );
-      }
+        ),
+      );
     }
   }
 }
