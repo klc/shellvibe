@@ -222,6 +222,24 @@ void main() {
     expect(await repo.load(other), isNotNull);
   });
 
+  test('deleting a snippet deletes its history, and only its', () async {
+    await db.snippetsDao.insertSnippet(
+      SnippetsCompanion.insert(
+        id: 'sn',
+        workspaceId: 'default',
+        title: 'Uptime',
+        code: 'uptime',
+      ),
+    );
+    final id = await repo.save(run(book: runbook(id: 'snippet:sn')));
+    final other = await repo.save(run(book: runbook(id: 'snippet:other')));
+    final ofRunbook = await repo.save(run());
+    await db.snippetsDao.deleteSnippet('sn');
+    expect(await repo.load(id), isNull);
+    expect(await repo.load(other), isNotNull);
+    expect(await repo.load(ofRunbook), isNotNull);
+  });
+
   test('a snippet run is stored without a runbook id', () async {
     final snippetBook = runbook(id: 'snippet:sn');
     final id = await repo.save(run(book: snippetBook));
