@@ -646,6 +646,12 @@ final class SyncJournal {
     }
 
     await SyncRowWriter.deleteRow(db, entityType, entityId);
+    // Its stored output goes with it, as when it is deleted here.
+    if (entityType == 'snippets') {
+      await db.runHistoryDao.clear(snippetId: entityId);
+    } else if (entityType == 'runbooks') {
+      await db.runHistoryDao.clear(runbookId: entityId);
+    }
 
     await _dropUnresolved(entityType, entityId);
     affected.remove(gone.first);
