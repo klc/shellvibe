@@ -228,11 +228,7 @@ class TerminalTabsNotifier extends _$TerminalTabsNotifier {
       final all = await ref.read(runbooksRepositoryProvider).getAllRunbooks();
       return all.where((r) => r.id == id).firstOrNull;
     },
-    send: (tab, code) {
-      // Pasted, then Enter typed: inside a bracketed paste a newline is text.
-      tab.terminal.paste(code);
-      tab.terminal.textInput('\r');
-    },
+    send: runInPaneAlone,
     notify: (message) =>
         ref.read(terminalNoticeProvider.notifier).post(message),
   );
@@ -942,6 +938,17 @@ class TerminalTabsNotifier extends _$TerminalTabsNotifier {
       text: text,
     );
   }
+
+  /// Runs [code] in [pane] and in no other, even while [pane] broadcasts: its
+  /// startup snippet was picked for its own host.
+  @visibleForTesting
+  void runInPaneAlone(TerminalTabSession pane, String code) =>
+      _broadcastRouter.sendTextToPanes(
+        selectedIds: {pane.id},
+        tabs: [pane],
+        text: code,
+        submit: true,
+      );
 
   /// Sends [code] to every selected pane of the active tab (origin included)
   /// — the snippet path while broadcasting. With [submit] the command is also run (Enter).

@@ -42,7 +42,7 @@ final class TerminalTabsNotifierProvider
 }
 
 String _$terminalTabsNotifierHash() =>
-    r'21cb73353d3ebea6469514fee0988ab1f603c3f0';
+    r'9460591be4c4c9d5158a516c374a526a917339d5';
 
 abstract class _$TerminalTabsNotifier extends $Notifier<TerminalTabsState> {
   TerminalTabsState build();

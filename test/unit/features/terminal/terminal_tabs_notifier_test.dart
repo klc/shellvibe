@@ -568,6 +568,32 @@ void main() {
       await closing;
     });
 
+    // A pane can be picked for broadcasting while it is still connecting.
+    test('a startup snippet stays in its own pane while broadcasting', () {
+      final notifier = container.read(terminalTabsProvider.notifier);
+      final sent = {'a': <String>[], 'b': <String>[]};
+      final panes = {
+        for (final id in sent.keys)
+          id: TerminalTabSession(
+            id: id,
+            title: id,
+            sessionType: TerminalSessionType.ssh,
+            terminal: Terminal()..onOutput = sent[id]!.add,
+            splitParentId: id == 'a' ? null : 'a',
+            isConnected: true,
+          ),
+      };
+      panes.values.forEach(notifier.registerDeviceLinkSession);
+      notifier.togglePaneSelection('a');
+      notifier.togglePaneSelection('b');
+
+      notifier.runInPaneAlone(panes['b']!, 'ls');
+      expect(sent, {
+        'a': <String>[],
+        'b': ['ls', '\r'],
+      });
+    });
+
     test('a broadcast paste follows each pane\'s own paste mode', () {
       final notifier = container.read(terminalTabsProvider.notifier);
       final sent = {'a': <String>[], 'b': <String>[], 'c': <String>[]};
