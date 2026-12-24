@@ -622,4 +622,44 @@ void main() {
       timeout: const Timeout(Duration(seconds: 30)),
     );
   });
+
+  group('a shell that could not be rebuilt', () {
+    /// Interrupts a session standing in /srv/app whose reopened shell never
+    /// answers the probe or, with [failCd], the `cd` back that follows it.
+    /// Then lets the host catch up and sends a command approved for the
+    /// directory the session reports.
+    Future<void> scenario({required bool failCd}) async {
+      final stuck = FakeShellChannel(autoRespond: false, cwd: '/root');
+      final fresh = FakeShellChannel(cwd: '/srv/app');
+      final next = [stuck, fresh];
+      final session = PersistentShellSession(
+        channel: FakeShellChannel(cwd: '/srv/app'),
+        reopen: () async => next.removeAt(0),
+      );
+      await session.initialize();
+
+      final interrupted = expectLater(
+        session.interrupt(),
+        throwsA(isA<McpToolException>()),
+      );
+      await pumpEventQueue();
+      if (failCd) stuck.emitSentinel(stuck.pendingNonce);
+      await interrupted;
+      expect(stuck.isClosed, isTrue);
+      expect(session.cwd, '/srv/app');
+
+      stuck.autoRespond = true;
+      final written = stuck.envelopes.length;
+      await session.run('rm -rf ./cache', expectedCwd: session.cwd);
+      expect(stuck.envelopes, hasLength(written));
+      expect(fresh.commandAt(1), "cd '/srv/app'");
+      expect(fresh.commandAt(2), 'rm -rf ./cache');
+    }
+
+    test(
+      'is closed, so no command runs in a directory nobody approved',
+      () => Future.wait([scenario(failCd: false), scenario(failCd: true)]),
+      timeout: const Timeout(Duration(seconds: 40)),
+    );
+  });
 }

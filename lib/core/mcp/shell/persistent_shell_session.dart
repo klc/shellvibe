@@ -219,13 +219,20 @@ class PersistentShellSession {
   /// between (another call on the same session) cannot move an approved
   /// command somewhere it was never approved for: the command is refused
   /// with [McpErrorCode.policyDenied] instead of being run.
+  ///
+  /// [isCancelled] is asked at that same point: a call given up on while it
+  /// waited in the queue is not run. A command already running is not
+  /// affected; [interrupt] stops that.
   Future<ShellCommandResult> run(
     String command, {
     Duration timeout = const Duration(seconds: 60),
     String? expectedCwd,
+    bool Function()? isCancelled,
   }) {
     final effectiveTimeout = timeout > _kMaxTimeout ? _kMaxTimeout : timeout;
-    return _enqueue(() => _runLocked(command, effectiveTimeout, expectedCwd));
+    return _enqueue(
+      () => _runLocked(command, effectiveTimeout, expectedCwd, isCancelled),
+    );
   }
 
   /// Stops whatever [run] call is currently in flight, from outside the run
@@ -270,6 +277,7 @@ class PersistentShellSession {
     String command,
     Duration timeout,
     String? expectedCwd,
+    bool Function()? isCancelled,
   ) async {
     final stopwatch = Stopwatch()..start();
 
@@ -284,15 +292,24 @@ class PersistentShellSession {
       }
     }
 
+    // The previous command ended the shell and reopening it failed then;
+    // try once more rather than writing into a dead channel.
+    if (_channel.isClosed) await _resetChannel();
+
+    // After every wait above: [close] may have run during any of them.
     if (_closed) {
       throw const McpToolException(
         McpErrorCode.sessionNotFound,
         'This session has been closed.',
       );
     }
-    // The previous command ended the shell and reopening it failed then;
-    // try once more rather than writing into a dead channel.
-    if (_channel.isClosed) await _resetChannel();
+    if (isCancelled?.call() ?? false) {
+      throw const McpToolException(
+        McpErrorCode.internal,
+        'The call was cancelled before the command was sent, so it did not '
+        'run.',
+      );
+    }
 
     if (expectedCwd != null && expectedCwd != _cwd) {
       throw McpToolException(
@@ -470,7 +487,8 @@ class PersistentShellSession {
 
   /// Closes the dead channel, opens a new one via [_reopen], re-normalizes
   /// it, and restores the working directory the agent was in — everything
-  /// except that `cd` (variables, background jobs) is gone for good.
+  /// except that `cd` (variables, background jobs) is gone for good. A shell
+  /// that cannot be brought that far is closed again and the error thrown.
   ///
   /// Joins the rebuild already in progress, if there is one (see [_reset]).
   Future<void> _resetChannel() {
@@ -491,8 +509,18 @@ class PersistentShellSession {
     }
     _channel = next;
     _attachListeners();
-    await initialize();
-    await _restoreCwd(previousCwd);
+    try {
+      await initialize();
+      await _restoreCwd(previousCwd);
+    } catch (_) {
+      // Left open, this shell would run the next command wherever it happens
+      // to stand while [cwd] still named the old directory. Closed, it is
+      // rebuilt before that command, and the old directory restored then.
+      await _detachListeners();
+      await next.close();
+      _cwd = previousCwd;
+      rethrow;
+    }
   }
 
   Future<void> _restoreCwd(String previousCwd) async {
@@ -513,13 +541,17 @@ class PersistentShellSession {
         _kProbeTimeout,
         interruptible: false,
       );
-      // If even this does not respond, `cwd` stays whatever initialize()
-      // reported (the shell's own login directory) — a known-wrong cwd,
-      // communicated honestly via the already-returned `sessionReset: true`,
-      // beats silently pretending the restore worked.
-      if (match != null) {
-        _cwd = match.cwd;
+      // No answer leaves the directory unknown: the `cd` may still land once
+      // the host catches up, after the next command was approved for another.
+      if (match == null) {
+        throw const McpToolException(
+          McpErrorCode.shellUnsupported,
+          'The shell was reopened but did not answer in time, so it was '
+          'closed. The next command opens a new one.',
+        );
       }
+      // Where the shell really is: the directory may be gone.
+      _cwd = match.cwd;
     } finally {
       _liveFramers.remove(framer);
     }
