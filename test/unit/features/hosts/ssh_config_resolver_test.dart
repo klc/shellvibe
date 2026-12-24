@@ -29,7 +29,10 @@ class Harness {
     environment: const {'TERLY_DEPLOY': 'prod'},
   );
 
-  Future<SshConfigResolution> resolve(String content, {String path = 'config'}) {
+  Future<SshConfigResolution> resolve(
+    String content, {
+    String path = 'config',
+  }) {
     return resolver.resolveContent(path, content);
   }
 }
@@ -94,25 +97,38 @@ void main() {
       expect(res.hosts, isEmpty);
     });
 
-    test('Host pattern matching: wildcards, negation, alternation, case', () async {
-      final res = await Harness().resolve(
-        'Host web1|web3\n  User alt\n'
-        'Host web*\n  User wild\n'
-        'Host WEB1\n  User upper\n'
-        'Host !web2\n  User negated\n'
-        'Host web2\n',
-      );
+    test(
+      'Host pattern matching: wildcards, negation, alternation, case',
+      () async {
+        final res = await Harness().resolve(
+          'Host web1|web3\n  User alt\n'
+          'Host web*\n  User wild\n'
+          'Host WEB1\n  User upper\n'
+          'Host !web2\n  User negated\n'
+          'Host web2\n',
+        );
 
-      String userOf(String alias) =>
-          res.hosts.firstWhere((h) => h.alias == alias).username!;
+        String userOf(String alias) =>
+            res.hosts.firstWhere((h) => h.alias == alias).username!;
 
-      expect(userOf('web1'), 'alt', reason: '| alternation matches');
-      expect(userOf('web2'), 'wild', reason: 'negated pattern vetoes the '
-          'negated stanza, wildcard remains');
-      expect(userOf('web3'), 'alt');
-      expect(userOf('WEB1'), 'upper', reason: 'patterns are case-sensitive '
-          'in both directions');
-    });
+        expect(userOf('web1'), 'alt', reason: '| alternation matches');
+        expect(
+          userOf('web2'),
+          'wild',
+          reason:
+              'negated pattern vetoes the '
+              'negated stanza, wildcard remains',
+        );
+        expect(userOf('web3'), 'alt');
+        expect(
+          userOf('WEB1'),
+          'upper',
+          reason:
+              'patterns are case-sensitive '
+              'in both directions',
+        );
+      },
+    );
 
     test('negated-only patterns do not declare a host', () async {
       final res = await Harness().resolve(
@@ -128,10 +144,15 @@ void main() {
         'Host webx\n  User special\n'
         'Host web1\n  User one\n',
       );
-      expect(res.hosts.firstWhere((h) => h.alias == 'webx').username,
-          'special');
-      expect(res.hosts.firstWhere((h) => h.alias == 'web1').username, 'team',
-          reason: 'web1 is not vetoed, so the first stanza applies');
+      expect(
+        res.hosts.firstWhere((h) => h.alias == 'webx').username,
+        'special',
+      );
+      expect(
+        res.hosts.firstWhere((h) => h.alias == 'web1').username,
+        'team',
+        reason: 'web1 is not vetoed, so the first stanza applies',
+      );
     });
 
     test('only-negated Host pattern matches nothing (OpenSSH)', () async {
@@ -207,17 +228,20 @@ void main() {
       expect(res.hosts.single.port, 2222);
     });
 
-    test('runtime-only Match criteria skip the stanza with a warning', () async {
-      final res = await Harness().resolve(
-        'Host web\n'
-        'Match exec "test -f /tmp/x"\n  User execUser\n'
-        'Match canonical\n  User canonUser\n',
-      );
-      final host = res.hosts.single;
-      expect(host.username, isNull);
-      expect(res.warnings, isNotEmpty);
-      expect(res.warnings.any((w) => w.message.contains('exec')), isTrue);
-    });
+    test(
+      'runtime-only Match criteria skip the stanza with a warning',
+      () async {
+        final res = await Harness().resolve(
+          'Host web\n'
+          'Match exec "test -f /tmp/x"\n  User execUser\n'
+          'Match canonical\n  User canonUser\n',
+        );
+        final host = res.hosts.single;
+        expect(host.username, isNull);
+        expect(res.warnings, isNotEmpty);
+        expect(res.warnings.any((w) => w.message.contains('exec')), isTrue);
+      },
+    );
 
     test('token expansion in Hostname, User and IdentityFile', () async {
       final res = await Harness().resolve(
@@ -230,8 +254,10 @@ void main() {
       final host = res.hosts.single;
       expect(host.hostname, 'web.internal');
       expect(host.username, 'app-22');
-      expect(host.identityFiles,
-          ['/home/user/.ssh/id_ed25519', '/home/user/.ssh/deploy_app-22']);
+      expect(host.identityFiles, [
+        '/home/user/.ssh/id_ed25519',
+        '/home/user/.ssh/deploy_app-22',
+      ]);
     });
 
     test('unresolvable tokens stay literal with a warning', () async {
@@ -251,29 +277,35 @@ void main() {
         '  IdentityFile ~/.ssh/one\n'
         '  IdentityFile none\n',
       );
-      expect(res.hosts.firstWhere((h) => h.alias == 'web').identityFiles,
-          ['/home/user/.ssh/one', '/home/user/.ssh/two']);
-      expect(res.hosts.firstWhere((h) => h.alias == 'none').identityFiles,
-          isEmpty);
+      expect(res.hosts.firstWhere((h) => h.alias == 'web').identityFiles, [
+        '/home/user/.ssh/one',
+        '/home/user/.ssh/two',
+      ]);
+      expect(
+        res.hosts.firstWhere((h) => h.alias == 'none').identityFiles,
+        isEmpty,
+      );
     });
 
-    test('ProxyJump parses user, host and port; multi-hop keeps the order',
-        () async {
-      // OpenSSH dials `a,b` in order: a, then b through a, then the target
-      // through b. The hop next to the target is b.
-      final res = await Harness().resolve(
-        'Host web\n  ProxyJump user@bastion:2222,jump2\n',
-      );
-      final jump = res.hosts.single.jumpHost!;
-      expect(jump.host, 'jump2');
-      expect(jump.port, isNull);
-      final first = jump.via!;
-      expect(first.username, 'user');
-      expect(first.host, 'bastion');
-      expect(first.port, 2222);
-      expect(first.via, isNull);
-      expect(res.hosts.single.warnings, isEmpty);
-    });
+    test(
+      'ProxyJump parses user, host and port; multi-hop keeps the order',
+      () async {
+        // OpenSSH dials `a,b` in order: a, then b through a, then the target
+        // through b. The hop next to the target is b.
+        final res = await Harness().resolve(
+          'Host web\n  ProxyJump user@bastion:2222,jump2\n',
+        );
+        final jump = res.hosts.single.jumpHost!;
+        expect(jump.host, 'jump2');
+        expect(jump.port, isNull);
+        final first = jump.via!;
+        expect(first.username, 'user');
+        expect(first.host, 'bastion');
+        expect(first.port, 2222);
+        expect(first.via, isNull);
+        expect(res.hosts.single.warnings, isEmpty);
+      },
+    );
 
     test('ProxyJump with an out-of-range port is rejected', () async {
       final res = await Harness().resolve('Host web\n  ProxyJump b:99999\n');
@@ -388,8 +420,10 @@ void main() {
         'Host web\n  ProxyCommand nc -X connect -x proxy %h %p\n',
       );
       expect(res.hosts.single.jumpHost, isNull);
-      expect(res.warnings.any((w) => w.message.contains('ProxyCommand')),
-          isTrue);
+      expect(
+        res.warnings.any((w) => w.message.contains('ProxyCommand')),
+        isTrue,
+      );
     });
 
     test('forwards parse with bind addresses and IPv6 brackets', () async {
@@ -419,30 +453,34 @@ void main() {
       expect(forwards[4].remoteHost, isNull);
     });
 
-    test('RemoteForward listens on the server port, not the destination',
-        () async {
-      // `RemoteForward 5432 localhost:15432`: the server listens on 5432 and
-      // each connection is carried to localhost:15432 on this side.
-      final res = await Harness().resolve(
-        'Host web\n  RemoteForward 5432 localhost:15432\n',
-      );
-      final forward = res.hosts.single.forwards.single;
-      expect(forward.type, 'remote');
-      expect(forward.remotePort, 5432);
-      expect(forward.remoteHost, 'localhost');
-      expect(forward.localPort, 15432);
-    });
+    test(
+      'RemoteForward listens on the server port, not the destination',
+      () async {
+        // `RemoteForward 5432 localhost:15432`: the server listens on 5432 and
+        // each connection is carried to localhost:15432 on this side.
+        final res = await Harness().resolve(
+          'Host web\n  RemoteForward 5432 localhost:15432\n',
+        );
+        final forward = res.hosts.single.forwards.single;
+        expect(forward.type, 'remote');
+        expect(forward.remotePort, 5432);
+        expect(forward.remoteHost, 'localhost');
+        expect(forward.localPort, 15432);
+      },
+    );
 
-    test('IdentityFile tokens expand to the final hostname, port and user',
-        () async {
-      final res = await Harness().resolve(
-        'Host web\n  IdentityFile ~/.ssh/keys/%h-%r-%p\n'
-        '  HostName 10.0.0.1\n  User deploy\n  Port 2200\n',
-      );
-      expect(res.hosts.single.identityFiles, [
-        '/home/user/.ssh/keys/10.0.0.1-deploy-2200',
-      ]);
-    });
+    test(
+      'IdentityFile tokens expand to the final hostname, port and user',
+      () async {
+        final res = await Harness().resolve(
+          'Host web\n  IdentityFile ~/.ssh/keys/%h-%r-%p\n'
+          '  HostName 10.0.0.1\n  User deploy\n  Port 2200\n',
+        );
+        expect(res.hosts.single.identityFiles, [
+          '/home/user/.ssh/keys/10.0.0.1-deploy-2200',
+        ]);
+      },
+    );
 
     test('unmappable forwards are skipped with warnings', () async {
       final res = await Harness().resolve(
@@ -469,18 +507,23 @@ void main() {
       expect(messages.any((m) => m.contains('ServerAliveInterval')), isFalse);
     });
 
-    test('Include flattens files; relative paths resolve under ~/.ssh',
-        () async {
-      final h = Harness();
-      h.files['config'] = 'Include extra.conf\nHost web\n  HostName %h.x\n';
-      h.files['/home/user/.ssh/extra.conf'] = 'Host extra\n  User incl\n';
-      final res = await h.resolver.resolveFile('config');
+    test(
+      'Include flattens files; relative paths resolve under ~/.ssh',
+      () async {
+        final h = Harness();
+        h.files['config'] = 'Include extra.conf\nHost web\n  HostName %h.x\n';
+        h.files['/home/user/.ssh/extra.conf'] = 'Host extra\n  User incl\n';
+        final res = await h.resolver.resolveFile('config');
 
-      expect(h.touchedPaths, contains('/home/user/.ssh/extra.conf'));
-      expect(res.hosts, hasLength(2));
-      expect(res.hosts.firstWhere((h) => h.alias == 'extra').username, 'incl');
-      expect(res.hosts.firstWhere((h) => h.alias == 'web').hostname, 'web.x');
-    });
+        expect(h.touchedPaths, contains('/home/user/.ssh/extra.conf'));
+        expect(res.hosts, hasLength(2));
+        expect(
+          res.hosts.firstWhere((h) => h.alias == 'extra').username,
+          'incl',
+        );
+        expect(res.hosts.firstWhere((h) => h.alias == 'web').hostname, 'web.x');
+      },
+    );
 
     test('Include with glob expands in lexical order', () async {
       final h = Harness();
@@ -493,7 +536,9 @@ void main() {
 
     test('Include env var expansion', () async {
       final h = Harness();
-      h.files['config'] = r'Include ${TERLY_DEPLOY}.conf' '\n';
+      h.files['config'] =
+          r'Include ${TERLY_DEPLOY}.conf'
+          '\n';
       h.files['/home/user/.ssh/prod.conf'] = 'Host prod\n  User p\n';
       final res = await h.resolver.resolveFile('config');
       expect(res.hosts.single.alias, 'prod');
@@ -502,8 +547,7 @@ void main() {
     test('Include cycle is detected', () async {
       final h = Harness();
       h.files['/home/user/.ssh/config'] = 'Include a.conf\n';
-      h.files['/home/user/.ssh/a.conf'] =
-          'Include config\nHost a\n  User x\n';
+      h.files['/home/user/.ssh/a.conf'] = 'Include config\nHost a\n  User x\n';
       final res = await h.resolver.resolveFile('/home/user/.ssh/config');
       expect(res.warnings.any((w) => w.message.contains('cycle')), isTrue);
       expect(res.hosts.single.alias, 'a');
@@ -562,32 +606,35 @@ void main() {
 
     test('Include inside a Host block is skipped with a warning', () async {
       final h = Harness();
-      h.files['config'] =
-          'Host web\n  Include other.conf\n  User main\n';
+      h.files['config'] = 'Host web\n  Include other.conf\n  User main\n';
       h.files['/home/user/.ssh/other.conf'] = 'Host other\n  User o\n';
       final res = await h.resolver.resolveFile('config');
       expect(res.hosts, hasLength(1));
       expect(res.hosts.single.alias, 'web');
-      expect(res.warnings.any((w) => w.message.contains('Host/Match block')),
-          isTrue);
+      expect(
+        res.warnings.any((w) => w.message.contains('Host/Match block')),
+        isTrue,
+      );
     });
 
     test(
-        'the same directive matching several aliases dedupes to one warning',
-        () async {
-      // One ControlMaster directive, matched by both aliases via
-      // alternation — the per-alias resolution reports it twice, but it is
-      // the same source+line, so it is one problem.
-      final res = await Harness().resolve('Host web|db\n  ControlMaster auto\n');
-      final messages = res.warnings
-          .map((w) => w.message)
-          .where((m) => m.contains('ControlMaster'))
-          .toList();
-      expect(messages.length, 1);
-    });
+      'the same directive matching several aliases dedupes to one warning',
+      () async {
+        // One ControlMaster directive, matched by both aliases via
+        // alternation — the per-alias resolution reports it twice, but it is
+        // the same source+line, so it is one problem.
+        final res = await Harness().resolve(
+          'Host web|db\n  ControlMaster auto\n',
+        );
+        final messages = res.warnings
+            .map((w) => w.message)
+            .where((m) => m.contains('ControlMaster'))
+            .toList();
+        expect(messages.length, 1);
+      },
+    );
 
-    test('the same message at different lines is not collapsed away',
-        () async {
+    test('the same message at different lines is not collapsed away', () async {
       // Two distinct ControlMaster directives that happen to produce
       // identical message text must surface as two separate problems.
       final res = await Harness().resolve(
@@ -610,8 +657,10 @@ void main() {
     test('invalid Port is ignored with a warning', () async {
       final res = await Harness().resolve('Host web\n  Port abc\n');
       expect(res.hosts.single.port, 22);
-      expect(res.warnings.any((w) => w.message.contains('Invalid Port')),
-          isTrue);
+      expect(
+        res.warnings.any((w) => w.message.contains('Invalid Port')),
+        isTrue,
+      );
     });
   });
 }

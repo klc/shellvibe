@@ -63,7 +63,10 @@ void main() {
         r'IdentityFile C:\\keys\ dir\"a\'
         "'b",
       );
-      expect(doc.directives.single.args, [r'C:\keys dir"a' "'b"]);
+      expect(doc.directives.single.args, [
+        r'C:\keys dir"a'
+            "'b",
+      ]);
     });
 
     test('single quotes group arguments like double quotes', () {
@@ -97,7 +100,9 @@ void main() {
       expect(doc.directives[2].keyword, 'host');
       expect(doc.directives[2].args, ['alias']);
       expect(doc.directives[3].keyword, 'sendenv');
-      expect(doc.directives[3].args, ['LC_ALL=C'], reason: '= inside a value must survive');
+      expect(doc.directives[3].args, [
+        'LC_ALL=C',
+      ], reason: '= inside a value must survive');
       expect(doc.directives[4].args, ['2222']);
     });
 
@@ -117,8 +122,7 @@ void main() {
       final doc = parser.parse('User "root');
       expect(doc.directives.single.args, ['root']);
       expect(doc.warnings, hasLength(1));
-      expect(doc.warnings.single.severity,
-          SshConfigWarningSeverity.info);
+      expect(doc.warnings.single.severity, SshConfigWarningSeverity.info);
     });
 
     test('records source and line numbers', () {
