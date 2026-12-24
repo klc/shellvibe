@@ -13,6 +13,28 @@ import 'socket_channel_pipe.dart';
 /// host key prompt, so an unanswered dialog cannot hold the socket forever.
 const _kMaxHostKeyPromptWait = Duration(minutes: 3);
 
+/// How long the server may take to answer on a new SFTP channel.
+const _kSftpHandshakeTimeout = Duration(seconds: 10);
+
+/// Opens an SFTP client on [client] once the server has actually answered.
+///
+/// dartssh2 does not look at the reply to its subsystem request, so on a
+/// server without an SFTP subsystem the handshake never completes, and every
+/// request made on the returned client waits for it forever.
+Future<SftpClient> openSftpClient(SSHClient client) async {
+  final sftp = await client.sftp();
+  try {
+    await sftp.handshake.timeout(_kSftpHandshakeTimeout);
+  } on TimeoutException {
+    unawaited(sftp.close().catchError((Object _) {}));
+    throw StateError(
+      'The server did not answer the SFTP request; '
+      'SFTP may be turned off there.',
+    );
+  }
+  return sftp;
+}
+
 /// Status of host key verification during SSH handshake.
 enum HostKeyVerificationStatus {
   /// The host key is trusted and matches existing record in known_hosts.
@@ -479,7 +501,7 @@ class SSHSessionManager {
     if (activeClient == null || !_isConnected || activeClient.isClosed) {
       throw StateError('SSHClient is not connected. Call connect() first.');
     }
-    return await activeClient.sftp();
+    return await openSftpClient(activeClient);
   }
 
   /// Sends a keep-alive ping to the remote server.

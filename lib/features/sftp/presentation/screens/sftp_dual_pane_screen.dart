@@ -57,9 +57,29 @@ class _SftpDualPaneScreenState extends ConsumerState<SftpDualPaneScreen> {
   String? _subscribedTabId;
   int _attachmentGeneration = 0;
 
+  /// The connection an SFTP channel is being opened on. Every terminal-tabs
+  /// emission re-runs the sync, and one that restarted the open each time
+  /// would never let a slow server finish.
+  SSHClient? _openingOn;
+
+  /// The connection opening SFTP failed on; tried again only on Refresh.
+  SSHClient? _refusedBy;
+
+  /// The remote side of this screen's own tab, and of no other.
+  SftpNotifierProvider get _remote => sftpProvider(widget.sessionTabId);
+
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _syncActiveSshSession();
+    });
+  }
+
+  @override
+  void didUpdateWidget(SftpDualPaneScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.sessionTabId == widget.sessionTabId) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _syncActiveSshSession();
     });
@@ -78,60 +98,59 @@ class _SftpDualPaneScreenState extends ConsumerState<SftpDualPaneScreen> {
   Future<void> _syncActiveSshSession() async {
     if (!mounted) return;
 
-    final generation = ++_attachmentGeneration;
     final activeTab = _resolveTargetTab();
     final session = activeTab?.sshSessionManager;
+    final remote = ref.read(_remote.notifier);
+    final sshClient = session?.client;
+    if (sshClient != null && identical(sshClient, _openingOn)) return;
+    final generation = ++_attachmentGeneration;
 
     if (activeTab == null ||
         activeTab.sessionType != TerminalSessionType.ssh ||
         session == null) {
       await _stopWatchingSession();
       if (!mounted || generation != _attachmentGeneration) return;
-      await ref.read(sftpProvider.notifier).setRemoteClient(null);
+      await remote.setRemoteClient(null);
       return;
     }
 
     await _watchSession(activeTab.id, session);
+    if (!mounted || generation != _attachmentGeneration) return;
 
-    final sshClient = session.client;
     if (!session.isConnected || sshClient == null || sshClient.isClosed) {
-      if (!mounted || generation != _attachmentGeneration) return;
-      await ref
-          .read(sftpProvider.notifier)
-          .setRemoteClient(null, sessionId: activeTab.id);
+      await remote.setRemoteClient(null);
       return;
     }
 
     // Already attached to this very client: nothing to reopen. Every
     // terminal-tabs emission and every visit to this screen re-runs the sync;
     // reopening here closed the old channel under in-flight transfers.
-    if (ref.read(sftpProvider.notifier).isAttachedTo(activeTab.id, sshClient)) {
+    if (remote.isAttachedTo(sshClient) || identical(sshClient, _refusedBy)) {
       return;
     }
 
-    late final SftpClient client;
+    _openingOn = sshClient;
     try {
-      client = await sshClient.sftp();
+      final client = await openSftpClient(sshClient);
       if (!_isCurrentSession(generation, activeTab.id, session, sshClient)) {
-        await client.close();
+        // Not awaited: a dead link never confirms the close.
+        unawaited(client.close().catchError((Object _) {}));
         return;
       }
-      await ref
-          .read(sftpProvider.notifier)
-          .setRemoteClient(
-            client,
-            sessionId: activeTab.id,
-            sshClient: sshClient,
-            hostLabel:
-                widget.hostLabel ?? activeTab.host?.label ?? activeTab.title,
-          );
+      _openingOn = null;
+      await remote.setRemoteClient(
+        client,
+        sshClient: sshClient,
+        hostLabel: widget.hostLabel ?? activeTab.host?.label ?? activeTab.title,
+      );
     } catch (error) {
       if (!_isCurrentSession(generation, activeTab.id, session, sshClient)) {
         return;
       }
-      await ref
-          .read(sftpProvider.notifier)
-          .setRemoteClient(null, sessionId: activeTab.id);
+      _refusedBy = sshClient;
+      await remote.setRemoteClient(null, error: 'Could not open SFTP: $error');
+    } finally {
+      if (identical(_openingOn, sshClient)) _openingOn = null;
     }
   }
 
@@ -205,39 +224,48 @@ class _SftpDualPaneScreenState extends ConsumerState<SftpDualPaneScreen> {
     }
   }
 
-  /// Queues an upload of each of [paths] into the remote folder, asking
-  /// before one would replace a file that is already there.
+  /// Queues an upload of each of [paths] into the folder now open in the
+  /// remote pane, asking before one would replace a file that is there.
   Future<void> _upload(List<String> paths) async {
-    final notifier = ref.read(sftpProvider.notifier);
+    // Both are fixed here: the loop waits on the server and on the user, who
+    // can open another folder in the meantime.
+    final notifier = ref.read(_remote.notifier);
+    final directory = ref.read(_remote).remotePath;
     for (var i = 0; i < paths.length; i++) {
       final path = paths[i];
       if (FileSystemEntity.isDirectorySync(path)) {
         if (mounted) _showError('Folders cannot be uploaded', p.basename(path));
         continue;
       }
-      if (await notifier.uploadWouldOverwrite(path)) {
-        final overwrite = await _confirmOverwrite(
-          p.basename(path),
-          canSkip: i < paths.length - 1,
-        );
-        if (overwrite == null) return;
-        if (!overwrite) continue;
+      try {
+        if (await notifier.uploadWouldOverwrite(path, directory)) {
+          final overwrite = await _confirmOverwrite(
+            p.basename(path),
+            canSkip: i < paths.length - 1,
+          );
+          if (overwrite == null) return;
+          if (!overwrite) continue;
+        }
+        if (!mounted) return;
+        notifier.uploadLocalItem(path, directory);
+      } catch (error) {
+        if (!mounted) return;
+        _showError('Failed to upload', error);
       }
-      if (!mounted) return;
-      await _run(
-        'Failed to upload',
-        () async => notifier.uploadLocalItem(path),
-      );
     }
   }
 
   Future<void> _download(SftpFileItem item) async {
-    final notifier = ref.read(sftpProvider.notifier);
-    if (await notifier.downloadWouldOverwrite(item) &&
+    final notifier = ref.read(_remote.notifier);
+    final directory = ref.read(localFilesProvider).path;
+    if (await notifier.downloadWouldOverwrite(item, directory) &&
         await _confirmOverwrite(item.name) != true) {
       return;
     }
-    notifier.downloadItem(item);
+    await _run(
+      'Failed to download',
+      () async => notifier.downloadItem(item, directory),
+    );
   }
 
   /// true to overwrite, false to skip this one, null to stop.
@@ -276,8 +304,8 @@ class _SftpDualPaneScreenState extends ConsumerState<SftpDualPaneScreen> {
     ref.listen<TerminalTabsState>(terminalTabsProvider, (_, _) {
       unawaited(_syncActiveSshSession());
     });
-    final state = ref.watch(sftpProvider);
-    final notifier = ref.read(sftpProvider.notifier);
+    final state = ref.watch(_remote);
+    final notifier = ref.read(_remote.notifier);
     final tokens = ShellVibeTokens.resolve(context);
     final screenSize = MediaQuery.sizeOf(context);
     // Height matters as much as width here. A phone held sideways clears the
@@ -324,8 +352,13 @@ class _SftpDualPaneScreenState extends ConsumerState<SftpDualPaneScreen> {
             onBack: canPop ? () => Navigator.of(context).maybePop() : null,
             onShowQueue: _showQueueSheet,
             onRefresh: () {
-              notifier.loadLocalDirectory();
-              notifier.loadRemoteDirectory();
+              ref.read(localFilesProvider.notifier).loadLocalDirectory();
+              if (state.remoteClient != null) {
+                notifier.loadRemoteDirectory();
+              } else {
+                _refusedBy = null;
+                unawaited(_syncActiveSshSession());
+              }
             },
           ),
           Padding(
@@ -333,7 +366,7 @@ class _SftpDualPaneScreenState extends ConsumerState<SftpDualPaneScreen> {
             child: ShellVibeSearchField(
               controller: _searchController,
               hintText: 'Filter files in both panes…',
-              onChanged: notifier.setSearchQuery,
+              onChanged: (_) => setState(() {}),
             ),
           ),
           // Responsive Segmented Tab Switcher for Mobile / Narrow screens (< 600px)
@@ -373,11 +406,11 @@ class _SftpDualPaneScreenState extends ConsumerState<SftpDualPaneScreen> {
           Expanded(
             child: isMobile
                 ? (_selectedMobileTab == 0
-                      ? _buildLocalPane(state, notifier)
+                      ? _buildLocalPane()
                       : _buildRemotePane(state, notifier, connectionLabel))
                 : Row(
                     children: [
-                      Expanded(child: _buildLocalPane(state, notifier)),
+                      Expanded(child: _buildLocalPane()),
                       // (3A also puts a transfer-direction column here; that
                       // needs a multi-select model the app does not have yet,
                       // so per-row upload/download stays the way files move.)
@@ -447,13 +480,15 @@ class _SftpDualPaneScreenState extends ConsumerState<SftpDualPaneScreen> {
   }
 
   // No drop target here: a file dropped on the local side has nowhere to go.
-  Widget _buildLocalPane(SftpState state, SftpNotifier notifier) {
+  Widget _buildLocalPane() {
+    final state = ref.watch(localFilesProvider);
+    final notifier = ref.read(localFilesProvider.notifier);
     return _buildPane(
       title: 'Local Workstation',
-      path: state.localPath,
-      files: state.localFiles,
-      isLoading: state.isLoadingLocal,
-      error: state.localError,
+      path: state.path,
+      files: state.files,
+      isLoading: state.isLoading,
+      error: state.error,
       isLocal: true,
       onNavigateUp: notifier.navigateLocalUp,
       onItemTap: (item) {
@@ -533,7 +568,7 @@ class _SftpDualPaneScreenState extends ConsumerState<SftpDualPaneScreen> {
     Function(SftpFileItem)? onRename,
   }) {
     final tokens = ShellVibeTokens.resolve(context);
-    final searchQuery = ref.watch(sftpProvider).searchQuery.toLowerCase();
+    final searchQuery = _searchController.text.toLowerCase();
     final filteredFiles = searchQuery.isEmpty
         ? files
         : files
@@ -924,21 +959,26 @@ class _SftpDualPaneScreenState extends ConsumerState<SftpDualPaneScreen> {
     await delete(item);
   }
 
+  // The dialogs below act on the session (and, to create, the folder) they
+  // were opened for, whatever the screen shows by the time they are answered.
+
   void _openFileEditor(SftpFileItem item) {
+    final sessionId = widget.sessionTabId;
     showDialog(
       context: context,
-      builder: (_) => RemoteFileEditorDialog(fileItem: item),
+      builder: (_) =>
+          RemoteFileEditorDialog(fileItem: item, sessionId: sessionId),
     );
   }
 
   void _openPermissionsDialog(SftpFileItem item) async {
+    final notifier = ref.read(_remote.notifier);
     final result = await showDialog<FilePermissionsResult>(
       context: context,
       builder: (_) => FilePermissionsDialog(item: item),
     );
 
     if (result != null) {
-      final notifier = ref.read(sftpProvider.notifier);
       // A blank field keeps the current id; setstat needs both together.
       final uid = result.uid ?? item.ownerId;
       final gid = result.gid ?? item.groupId;
@@ -953,6 +993,8 @@ class _SftpDualPaneScreenState extends ConsumerState<SftpDualPaneScreen> {
   }
 
   void _showCreateDialog({required bool isFolder}) async {
+    final notifier = ref.read(_remote.notifier);
+    final directory = ref.read(_remote).remotePath;
     final name = await showDialog<String>(
       context: context,
       builder: (ctx) => _TextPromptDialog(
@@ -963,19 +1005,22 @@ class _SftpDualPaneScreenState extends ConsumerState<SftpDualPaneScreen> {
     );
 
     if (name != null && name.isNotEmpty) {
-      final notifier = ref.read(sftpProvider.notifier);
       if (isFolder) {
         _run(
           'Failed to create folder',
-          () => notifier.createRemoteFolder(name),
+          () => notifier.createRemoteFolder(directory, name),
         );
       } else {
-        _run('Failed to create file', () => notifier.createRemoteFile(name));
+        _run(
+          'Failed to create file',
+          () => notifier.createRemoteFile(directory, name),
+        );
       }
     }
   }
 
   void _showRenameDialog(SftpFileItem item) async {
+    final notifier = ref.read(_remote.notifier);
     final newName = await showDialog<String>(
       context: context,
       builder: (ctx) => _TextPromptDialog(
@@ -987,10 +1032,13 @@ class _SftpDualPaneScreenState extends ConsumerState<SftpDualPaneScreen> {
     );
 
     if (newName != null && newName.isNotEmpty && newName != item.name) {
-      _run(
-        'Failed to rename',
-        () => ref.read(sftpProvider.notifier).renameRemoteItem(item, newName),
-      );
+      _run('Failed to rename', () async {
+        if (await notifier.renameWouldOverwrite(item, newName) &&
+            await _confirmOverwrite(newName) != true) {
+          return;
+        }
+        await notifier.renameRemoteItem(item, newName);
+      });
     }
   }
 }

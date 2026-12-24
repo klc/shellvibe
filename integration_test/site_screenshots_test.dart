@@ -1,6 +1,7 @@
 @Tags(['screenshots'])
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
@@ -151,6 +152,9 @@ class _FakeActivity extends McpActivityNotifier {
 
 class _FakeSftp implements SftpClient {
   @override
+  Future<SftpHandsake> get handshake async => SftpHandsake(3, const {});
+
+  @override
   Future<void> close() async {}
 
   @override
@@ -160,6 +164,9 @@ class _FakeSftp implements SftpClient {
 class _FakeSsh implements SSHClient {
   @override
   bool get isClosed => false;
+
+  @override
+  Future<void> get done => Completer<void>().future;
 
   @override
   Future<SftpClient> sftp() async => _FakeSftp();
@@ -362,9 +369,12 @@ void main() {
 
     router.push('/sftp?tab=${ssh.id}&label=${web.label}');
     await _wait(tester, 1000);
-    final sftp = container.read(sftpProvider.notifier);
-    await sftp.loadLocalDirectory(downloads.path);
-    await sftp.loadRemoteDirectory('/var/www/shellvibe.dev');
+    await container
+        .read(localFilesProvider.notifier)
+        .loadLocalDirectory(downloads.path);
+    await container
+        .read(sftpProvider(ssh.id).notifier)
+        .loadRemoteDirectory('/var/www/shellvibe.dev');
     await _wait(tester, 1000);
     await _shot(tester, 'sftp');
     router.pop();

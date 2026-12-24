@@ -13,7 +13,14 @@ import '../providers/sftp_providers.dart';
 class RemoteFileEditorDialog extends ConsumerStatefulWidget {
   final SftpFileItem fileItem;
 
-  const RemoteFileEditorDialog({super.key, required this.fileItem});
+  /// The terminal tab whose session [fileItem] is on.
+  final String? sessionId;
+
+  const RemoteFileEditorDialog({
+    super.key,
+    required this.fileItem,
+    required this.sessionId,
+  });
 
   @override
   ConsumerState<RemoteFileEditorDialog> createState() =>
@@ -62,7 +69,7 @@ class _RemoteFileEditorDialogState
 
     try {
       final content = await ref
-          .read(sftpProvider.notifier)
+          .read(sftpProvider(widget.sessionId).notifier)
           .readRemoteFileContent(widget.fileItem.path);
       if (mounted) {
         _textController.text = content;
@@ -88,7 +95,7 @@ class _RemoteFileEditorDialogState
 
     try {
       await ref
-          .read(sftpProvider.notifier)
+          .read(sftpProvider(widget.sessionId).notifier)
           .saveRemoteFileContent(widget.fileItem.path, _textController.text);
       if (mounted) {
         setState(() {
