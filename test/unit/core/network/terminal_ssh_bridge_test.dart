@@ -3,6 +3,10 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dartssh2/dartssh2.dart';
+// ignore: implementation_imports
+import 'package:dartssh2/src/message/msg_channel.dart';
+// ignore: implementation_imports
+import 'package:dartssh2/src/ssh_channel.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shellvibe/core/network/coalescing_terminal_writer.dart';
 import 'package:shellvibe/core/network/terminal_ssh_bridge.dart';
@@ -455,6 +459,77 @@ void _pacedWriteTests() {
 
     await bridge.dispose(closeSession: false);
     session.close();
+  });
+
+  group('tells a dropped connection from an exited shell', () {
+    // The real session over a real channel: dartssh2 ends the streams the
+    // same way for both.
+    late SSHChannelController channel;
+    late TerminalSSHBridge bridge;
+    late Terminal terminal;
+    var connectionClosed = false;
+    bool? lost;
+
+    setUp(() {
+      connectionClosed = false;
+      lost = null;
+      channel = SSHChannelController(
+        localId: 0,
+        localMaximumPacketSize: 32768,
+        localInitialWindowSize: 1 << 21,
+        remoteId: 0,
+        remoteMaximumPacketSize: 32768,
+        remoteInitialWindowSize: 1 << 21,
+        sendMessage: (_) {},
+      );
+      terminal = Terminal();
+      bridge = TerminalSSHBridge(
+        terminal: terminal,
+        session: SSHSession(channel.channel),
+        isConnectionClosed: () => connectionClosed,
+        onClosed: () => lost = bridge.connectionLost,
+        writerOverride: CoalescingTerminalWriter(
+          PacedTerminalWriter(terminal),
+          waitForFrame: () async {},
+        ),
+      );
+    });
+
+    void exitStatus() => channel.handleMessage(
+      SSH_Message_Channel_Request.exitStatus(
+        recipientChannel: 0,
+        exitStatus: 0,
+      ),
+    );
+
+    test('the connection ends under a running shell', () async {
+      // What SSHClient does to its channels when the socket closes.
+      connectionClosed = true;
+      channel.destroy();
+      await pumpEventQueue();
+
+      expect(lost, isTrue);
+      expect(terminal.buffer.getText(), contains('[Connection lost]'));
+      expect(terminal.buffer.getText(), isNot(contains('Session closed')));
+    });
+
+    test('the shell exits and takes the connection with it', () async {
+      exitStatus();
+      connectionClosed = true;
+      channel.destroy();
+      await pumpEventQueue();
+
+      expect(lost, isFalse);
+      expect(terminal.buffer.getText(), contains('[Session closed'));
+    });
+
+    test('a server that reports no exit status closes the shell', () async {
+      channel.handleMessage(SSH_Message_Channel_Close(recipientChannel: 0));
+      await pumpEventQueue();
+
+      expect(lost, isFalse);
+      expect(terminal.buffer.getText(), contains('[Session closed'));
+    });
   });
 
   test('dispose drops queued output only when told to', () async {
