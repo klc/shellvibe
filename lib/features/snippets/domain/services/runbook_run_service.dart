@@ -330,17 +330,23 @@ class RunbookRunService {
     Future<void> cancel() async {
       if (cancelled) return;
       cancelled = true;
-      if (!cancelSignal.isCompleted) cancelSignal.complete();
       // Interrupt, then close: the interrupt is what stops a running command
-      // on the server; closing alone would leave it running detached.
-      for (final session in openSessions.toList()) {
-        try {
-          await session.interrupt();
-        } catch (_) {}
-        try {
-          await session.close();
-        } catch (_) {}
-      }
+      // on the server; closing alone would leave it running detached. Every
+      // host is interrupted before [cancelSignal] is completed, because that
+      // makes each host's own `finally` close its session.
+      final stopping = [
+        for (final session in openSessions.toList())
+          () async {
+            try {
+              await session.interrupt();
+            } catch (_) {}
+            try {
+              await session.close();
+            } catch (_) {}
+          }(),
+      ];
+      if (!cancelSignal.isCompleted) cancelSignal.complete();
+      await Future.wait(stopping);
     }
 
     void approve(String stepId) {

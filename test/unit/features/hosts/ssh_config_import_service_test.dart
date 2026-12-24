@@ -116,7 +116,8 @@ void main() {
     test('imports plain hosts with resolved fields', () async {
       final result = await service.importConfig(
         path: 'config',
-        content: 'Host web\n  HostName web.example.com\n  User deploy\n'
+        content:
+            'Host web\n  HostName web.example.com\n  User deploy\n'
             '  Port 2222\nHost db\n  HostName db.example.com\n',
         options: options(keys: false),
       );
@@ -138,42 +139,47 @@ void main() {
       expect(dbHost.port, 22);
     });
 
-    test('imports identity files encrypted and deduplicates by content',
-        () async {
-      final result = await service.importConfig(
-        path: 'config',
-        content: 'Host web\n  IdentityFile ~/.ssh/id_ed25519\n'
-            'Host api\n  IdentityFile /home/user/.ssh/id_ed25519\n'
-            'Host old\n  IdentityFile /home/user/.ssh/id_rsa\n',
-        options: options(),
-      );
+    test(
+      'imports identity files encrypted and deduplicates by content',
+      () async {
+        final result = await service.importConfig(
+          path: 'config',
+          content:
+              'Host web\n  IdentityFile ~/.ssh/id_ed25519\n'
+              'Host api\n  IdentityFile /home/user/.ssh/id_ed25519\n'
+              'Host old\n  IdentityFile /home/user/.ssh/id_rsa\n',
+          options: options(),
+        );
 
-      expect(result.identitiesAdded, 2);
-      final rows = await identities();
-      expect(rows, hasLength(2));
-      expect(rows.every((i) => i.authType == 'key'), isTrue);
-      expect(rows.every((i) => i.privateKeyEncrypted != null), isTrue);
-      expect(
-        rows.every((i) => i.privateKeyEncrypted!.contains('OPENSSH PRIVATE')),
-        isFalse,
-        reason: 'keys must be encrypted at rest, never plaintext',
-      );
+        expect(result.identitiesAdded, 2);
+        final rows = await identities();
+        expect(rows, hasLength(2));
+        expect(rows.every((i) => i.authType == 'key'), isTrue);
+        expect(rows.every((i) => i.privateKeyEncrypted != null), isTrue);
+        expect(
+          rows.every((i) => i.privateKeyEncrypted!.contains('OPENSSH PRIVATE')),
+          isFalse,
+          reason: 'keys must be encrypted at rest, never plaintext',
+        );
 
-      final hostRows = await hosts();
-      final web = hostRows.firstWhere((h) => h.label == 'web');
-      final api = hostRows.firstWhere((h) => h.label == 'api');
-      final old = hostRows.firstWhere((h) => h.label == 'old');
-      expect(web.identityId, api.identityId,
-          reason: 'same key content shares one identity');
-      expect(old.identityId, isNot(web.identityId));
-      expect(rows.firstWhere((i) => i.id == web.identityId).username, '');
-    });
+        final hostRows = await hosts();
+        final web = hostRows.firstWhere((h) => h.label == 'web');
+        final api = hostRows.firstWhere((h) => h.label == 'api');
+        final old = hostRows.firstWhere((h) => h.label == 'old');
+        expect(
+          web.identityId,
+          api.identityId,
+          reason: 'same key content shares one identity',
+        );
+        expect(old.identityId, isNot(web.identityId));
+        expect(rows.firstWhere((i) => i.id == web.identityId).username, '');
+      },
+    );
 
     test('public key files are skipped with a warning', () async {
       final result = await service.importConfig(
         path: 'config',
-        content:
-            'Host web\n  IdentityFile /home/user/.ssh/id_ed25519.pub\n',
+        content: 'Host web\n  IdentityFile /home/user/.ssh/id_ed25519.pub\n',
         options: options(),
       );
 
@@ -200,28 +206,30 @@ void main() {
       );
     });
 
-    test('locked vault aborts identity import with VaultLockedException',
-        () async {
-      final locked = SshConfigImportService(
-        db: db,
-        vaultKeyService: _LockedVaultKeyService(),
-        encryptionEngine: EncryptionEngine(),
-        homePath: '/home/user',
-        environment: const {},
-        readFile: (p) => fs[p],
-        listDir: (d) => null,
-      );
+    test(
+      'locked vault aborts identity import with VaultLockedException',
+      () async {
+        final locked = SshConfigImportService(
+          db: db,
+          vaultKeyService: _LockedVaultKeyService(),
+          encryptionEngine: EncryptionEngine(),
+          homePath: '/home/user',
+          environment: const {},
+          readFile: (p) => fs[p],
+          listDir: (d) => null,
+        );
 
-      await expectLater(
-        locked.importConfig(
-          path: 'config',
-          content: 'Host web\n  IdentityFile ~/.ssh/id_ed25519\n',
-          options: options(),
-        ),
-        throwsA(isA<VaultLockedException>()),
-      );
-      expect(await hosts(), isEmpty, reason: 'nothing may be written');
-    });
+        await expectLater(
+          locked.importConfig(
+            path: 'config',
+            content: 'Host web\n  IdentityFile ~/.ssh/id_ed25519\n',
+            options: options(),
+          ),
+          throwsA(isA<VaultLockedException>()),
+        );
+        expect(await hosts(), isEmpty, reason: 'nothing may be written');
+      },
+    );
 
     test('conflict policy: skip keeps the existing host', () async {
       await db.hostsDao.insertHost(
@@ -259,8 +267,10 @@ void main() {
       final result = await service.importConfig(
         path: 'config',
         content: 'Host web\n  HostName new.example.com\n  User new\n',
-        options: options(conflict: SshConfigConflictPolicy.overwrite,
-            keys: false),
+        options: options(
+          conflict: SshConfigConflictPolicy.overwrite,
+          keys: false,
+        ),
       );
 
       expect(result.hostsUpdated, 1);
@@ -283,8 +293,10 @@ void main() {
       final result = await service.importConfig(
         path: 'config',
         content: 'Host web\n  HostName new.example.com\n',
-        options: options(conflict: SshConfigConflictPolicy.duplicate,
-            keys: false),
+        options: options(
+          conflict: SshConfigConflictPolicy.duplicate,
+          keys: false,
+        ),
       );
 
       expect(result.hostsAdded, 1);
@@ -296,7 +308,8 @@ void main() {
     test('ProxyJump links to an imported alias', () async {
       final result = await service.importConfig(
         path: 'config',
-        content: 'Host bastion\n  HostName bastion.example.com\n'
+        content:
+            'Host bastion\n  HostName bastion.example.com\n'
             'Host web\n  ProxyJump bastion\n',
         options: options(keys: false),
       );
@@ -325,6 +338,142 @@ void main() {
       expect(rows.firstWhere((h) => h.label == 'web').jumpHostId, bastion.id);
     });
 
+    Future<void> saveHost(
+      String id,
+      String hostname, {
+      int port = 22,
+      String? username,
+    }) => db.hostsDao.insertHost(
+      HostsCompanion.insert(
+        id: id,
+        workspaceId: _kWorkspaceId,
+        label: id,
+        hostname: hostname,
+        port: Value(port),
+        username: Value(username),
+        createdAt: DateTime.now(),
+      ),
+    );
+
+    /// The host [label] connects through.
+    Future<Host> jumpOf(String label) async {
+      final rows = await hosts();
+      final id = rows.firstWhere((h) => h.label == label).jumpHostId;
+      return rows.firstWhere((h) => h.id == id);
+    }
+
+    test('two saved jump hosts at one address are told apart by '
+        'port', () async {
+      await saveHost('nat-gw', '198.51.100.7', port: 2200);
+      await saveHost('nat-db', '198.51.100.7', port: 2201);
+      final result = await service.importConfig(
+        path: 'config',
+        content:
+            'Host web\n  ProxyJump admin@198.51.100.7:2200\n'
+            'Host web2\n  ProxyJump admin@198.51.100.7:2201\n',
+        options: options(keys: false),
+      );
+      expect(result.jumpHostsAdded, 0);
+      expect((await jumpOf('web')).label, 'nat-gw');
+      expect((await jumpOf('web2')).label, 'nat-db');
+    });
+
+    test('two new jump hosts at one address are both created, once', () async {
+      const content =
+          'Host web\n  ProxyJump admin@198.51.100.7:2200\n'
+          'Host web2\n  ProxyJump ops@198.51.100.7:2201\n'
+          'Host web3\n  ProxyJump ops@198.51.100.7:2201\n';
+      final result = await service.importConfig(
+        path: 'config',
+        content: content,
+        options: options(keys: false),
+      );
+      expect(result.jumpHostsAdded, 2);
+      final first = await jumpOf('web');
+      expect((first.username, first.port), ('admin', 2200));
+      final second = await jumpOf('web2');
+      expect((second.username, second.port), ('ops', 2201));
+      expect((await jumpOf('web3')).id, second.id);
+      expect(first.label, isNot(second.label));
+
+      final again = await service.importConfig(
+        path: 'config',
+        content: content,
+        options: options(
+          keys: false,
+          conflict: SshConfigConflictPolicy.overwrite,
+        ),
+      );
+      expect(again.jumpHostsAdded, 0);
+      expect((await jumpOf('web')).id, first.id);
+      expect((await jumpOf('web2')).id, second.id);
+    });
+
+    test('a saved host with another user or port is not the jump '
+        'host', () async {
+      await saveHost('box', '203.0.113.5', port: 2200, username: 'root');
+      await service.importConfig(
+        path: 'config',
+        content:
+            'Host web\n  ProxyJump admin@203.0.113.5:2200\n'
+            'Host web2\n  ProxyJump 203.0.113.5\n'
+            'Host web3\n  ProxyJump root@203.0.113.5:2200\n',
+        options: options(keys: false),
+      );
+      expect((await jumpOf('web')).username, 'admin');
+      expect((await jumpOf('web2')).port, 22);
+      expect((await jumpOf('web3')).id, 'box');
+    });
+
+    test('a jump alias left out of the import keeps its address', () async {
+      await service.importConfig(
+        path: 'config',
+        content:
+            'Host bastion\n  HostName 203.0.113.5\n  User admin\n'
+            '  Port 2200\n'
+            'Host web\n  ProxyJump bastion\n',
+        options: const SshConfigImportOptions(
+          workspaceId: _kWorkspaceId,
+          importIdentityFiles: false,
+          onlyAliases: {'web'},
+        ),
+      );
+      final jump = await jumpOf('web');
+      expect(jump.label, 'bastion');
+      expect(
+        (jump.username, jump.hostname, jump.port),
+        ('admin', '203.0.113.5', 2200),
+      );
+    });
+
+    test('a port of its own on a jump alias is honoured', () async {
+      await service.importConfig(
+        path: 'config',
+        content:
+            'Host bastion\n  HostName 203.0.113.5\n  Port 2200\n'
+            'Host web\n  ProxyJump bastion:2201\n'
+            'Host web2\n  ProxyJump bastion\n',
+        options: options(keys: false),
+      );
+      final other = await jumpOf('web');
+      expect((other.hostname, other.port), ('203.0.113.5', 2201));
+      expect((await jumpOf('web2')).label, 'bastion');
+    });
+
+    test('a saved jump host the import skips is linked whatever its '
+        'port', () async {
+      await saveHost('bastion', '203.0.113.5', port: 2222);
+      final result = await service.importConfig(
+        path: 'config',
+        content:
+            'Host bastion\n  HostName 203.0.113.5\n'
+            'Host web\n  ProxyJump bastion\n',
+        options: options(keys: false),
+      );
+      expect(result.jumpHostsAdded, 0);
+      expect((await jumpOf('web')).id, 'bastion');
+    });
+
     test('ProxyJump creation can be disabled with a warning', () async {
       final result = await service.importConfig(
         path: 'config',
@@ -343,7 +492,8 @@ void main() {
     test('forwards become tunnel rules on the imported host', () async {
       final result = await service.importConfig(
         path: 'config',
-        content: 'Host web\n  LocalForward 8080 localhost:80\n'
+        content:
+            'Host web\n  LocalForward 8080 localhost:80\n'
             '  DynamicForward 1080\n',
         options: options(keys: false),
       );
@@ -356,8 +506,10 @@ void main() {
       expect(local.localPort, 8080);
       expect(local.remoteHost, 'localhost');
       expect(local.remotePort, 80);
-      expect(rules.any((r) => r.type == 'dynamic' && r.localPort == 1080),
-          isTrue);
+      expect(
+        rules.any((r) => r.type == 'dynamic' && r.localPort == 1080),
+        isTrue,
+      );
     });
 
     test('overwrite replaces the existing host tunnels', () async {
@@ -384,8 +536,10 @@ void main() {
       await service.importConfig(
         path: 'config',
         content: 'Host web\n  LocalForward 8080 localhost:80\n',
-        options: options(conflict: SshConfigConflictPolicy.overwrite,
-            keys: false),
+        options: options(
+          conflict: SshConfigConflictPolicy.overwrite,
+          keys: false,
+        ),
       );
 
       final rules = await db.tunnelsDao.getRulesForHost(hostId);
@@ -457,7 +611,8 @@ void main() {
       await expectLater(
         exploding.importConfig(
           path: 'config',
-          content: 'Host web\n  IdentityFile ~/.ssh/id_ed25519\n'
+          content:
+              'Host web\n  IdentityFile ~/.ssh/id_ed25519\n'
               'Host bad\n  IdentityFile /boom/key\n',
           options: options(),
         ),
@@ -467,8 +622,7 @@ void main() {
       expect(await identities(), isEmpty);
     });
 
-    test(
-        'duplicate policy still links the jump host and imports tunnels for '
+    test('duplicate policy still links the jump host and imports tunnels for '
         'the suffixed host', () async {
       await db.hostsDao.insertHost(
         HostsCompanion.insert(
@@ -481,20 +635,29 @@ void main() {
       );
       final result = await service.importConfig(
         path: 'config',
-        content: 'Host web\n  HostName new.example.com\n'
+        content:
+            'Host web\n  HostName new.example.com\n'
             '  LocalForward 8080 localhost:80\n'
             '  ProxyJump bastion.example.com\n',
-        options: options(conflict: SshConfigConflictPolicy.duplicate,
-            keys: false),
+        options: options(
+          conflict: SshConfigConflictPolicy.duplicate,
+          keys: false,
+        ),
       );
 
       expect(result.hostsAdded, 1, reason: 'the duplicated host itself');
-      expect(result.jumpHostsAdded, 1,
-          reason: 'bastion.example.com has no existing/imported match');
+      expect(
+        result.jumpHostsAdded,
+        1,
+        reason: 'bastion.example.com has no existing/imported match',
+      );
       final rows = await hosts();
       final duplicated = rows.firstWhere((h) => h.label == 'web (2)');
-      expect(duplicated.jumpHostId, isNotNull,
-          reason: 'duplicate must still resolve ProxyJump for the new host');
+      expect(
+        duplicated.jumpHostId,
+        isNotNull,
+        reason: 'duplicate must still resolve ProxyJump for the new host',
+      );
 
       final rules = await db.tunnelsDao.getRulesByWorkspace(_kWorkspaceId);
       expect(
@@ -521,64 +684,78 @@ void main() {
       );
 
       expect(result.hostsSkipped, 1);
-      expect(result.identitiesAdded, 0,
-          reason: 'skip must bail out before any identity work');
+      expect(
+        result.identitiesAdded,
+        0,
+        reason: 'skip must bail out before any identity work',
+      );
       expect(await identities(), isEmpty);
     });
 
-    test('overwrite clears jumpHostId when the new config has no ProxyJump',
-        () async {
-      await db.hostsDao.insertHost(
-        HostsCompanion.insert(
-          id: 'bastion',
-          workspaceId: _kWorkspaceId,
-          label: 'bastion',
-          hostname: 'bastion.example.com',
-          createdAt: DateTime.now(),
-        ),
-      );
-      await db.hostsDao.insertHost(
-        HostsCompanion.insert(
-          id: 'existing',
-          workspaceId: _kWorkspaceId,
-          label: 'web',
-          hostname: 'old.example.com',
-          jumpHostId: const Value('bastion'),
-          createdAt: DateTime.now(),
-        ),
-      );
-      await service.importConfig(
-        path: 'config',
-        content: 'Host web\n  HostName new.example.com\n',
-        options: options(conflict: SshConfigConflictPolicy.overwrite,
-            keys: false),
-      );
+    test(
+      'overwrite clears jumpHostId when the new config has no ProxyJump',
+      () async {
+        await db.hostsDao.insertHost(
+          HostsCompanion.insert(
+            id: 'bastion',
+            workspaceId: _kWorkspaceId,
+            label: 'bastion',
+            hostname: 'bastion.example.com',
+            createdAt: DateTime.now(),
+          ),
+        );
+        await db.hostsDao.insertHost(
+          HostsCompanion.insert(
+            id: 'existing',
+            workspaceId: _kWorkspaceId,
+            label: 'web',
+            hostname: 'old.example.com',
+            jumpHostId: const Value('bastion'),
+            createdAt: DateTime.now(),
+          ),
+        );
+        await service.importConfig(
+          path: 'config',
+          content: 'Host web\n  HostName new.example.com\n',
+          options: options(
+            conflict: SshConfigConflictPolicy.overwrite,
+            keys: false,
+          ),
+        );
 
-      final row = (await hosts()).firstWhere((h) => h.id == 'existing');
-      expect(row.jumpHostId, isNull);
-    });
+        final row = (await hosts()).firstWhere((h) => h.id == 'existing');
+        expect(row.jumpHostId, isNull);
+      },
+    );
 
-    test('passphrase-protected identity files still import with a warning',
-        () async {
-      fs['/home/user/.ssh/id_locked'] =
-          '-----BEGIN RSA PRIVATE KEY-----\n'
-          'Proc-Type: 4,ENCRYPTED\n'
-          'DEK-Info: AES-128-CBC,ABCD\n\n'
-          'encryptedbase64stuff\n'
-          '-----END RSA PRIVATE KEY-----\n';
-      final result = await service.importConfig(
-        path: 'config',
-        content: 'Host web\n  IdentityFile /home/user/.ssh/id_locked\n',
-        options: options(),
-      );
+    test(
+      'passphrase-protected identity files still import with a warning',
+      () async {
+        fs['/home/user/.ssh/id_locked'] =
+            '-----BEGIN RSA PRIVATE KEY-----\n'
+            'Proc-Type: 4,ENCRYPTED\n'
+            'DEK-Info: AES-128-CBC,ABCD\n\n'
+            'encryptedbase64stuff\n'
+            '-----END RSA PRIVATE KEY-----\n';
+        final result = await service.importConfig(
+          path: 'config',
+          content: 'Host web\n  IdentityFile /home/user/.ssh/id_locked\n',
+          options: options(),
+        );
 
-      expect(result.identitiesAdded, 1,
-          reason: 'encrypted keys are still imported, just flagged');
-      expect(
-        result.warnings.any((w) => w.message.contains('passphrase-protected')),
-        isTrue,
-      );
-    });
+        expect(
+          result.identitiesAdded,
+          1,
+          reason: 'encrypted keys are still imported, just flagged',
+        );
+        expect(
+          result.warnings.any(
+            (w) => w.message.contains('passphrase-protected'),
+          ),
+          isTrue,
+        );
+      },
+    );
 
     test('multi-hop ProxyJump builds the chain in OpenSSH order', () async {
       // `a,b`: web goes through b, and b through a.
@@ -632,26 +809,29 @@ void main() {
       );
     });
 
-    test('a chain hop with its own ProxyJump in the config is not reported',
-        () async {
-      final result = await service.importConfig(
-        path: 'config',
-        content: 'Host web\n  ProxyJump a,b\n'
-            'Host b\n  ProxyJump a\n'
-            'Host a\n',
-        options: options(keys: false),
-      );
+    test(
+      'a chain hop with its own ProxyJump in the config is not reported',
+      () async {
+        final result = await service.importConfig(
+          path: 'config',
+          content:
+              'Host web\n  ProxyJump a,b\n'
+              'Host b\n  ProxyJump a\n'
+              'Host a\n',
+          options: options(keys: false),
+        );
 
-      final rows = await hosts();
-      final a = rows.firstWhere((h) => h.label == 'a');
-      final b = rows.firstWhere((h) => h.label == 'b');
-      expect(rows.firstWhere((h) => h.label == 'web').jumpHostId, b.id);
-      expect(b.jumpHostId, a.id);
-      expect(
-        result.warnings.any((w) => w.message.contains('ProxyJump chain')),
-        isFalse,
-      );
-    });
+        final rows = await hosts();
+        final a = rows.firstWhere((h) => h.label == 'a');
+        final b = rows.firstWhere((h) => h.label == 'b');
+        expect(rows.firstWhere((h) => h.label == 'web').jumpHostId, b.id);
+        expect(b.jumpHostId, a.id);
+        expect(
+          result.warnings.any((w) => w.message.contains('ProxyJump chain')),
+          isFalse,
+        );
+      },
+    );
 
     test('a ProxyJump to the host itself is skipped', () async {
       final result = await service.importConfig(
@@ -681,14 +861,13 @@ void main() {
       final result = await service.importConfig(
         path: 'config',
         content: 'Host web\n  ProxyJump bastion\nHost bastion\n',
-        options: options(conflict: SshConfigConflictPolicy.overwrite,
-            keys: false),
+        options: options(
+          conflict: SshConfigConflictPolicy.overwrite,
+          keys: false,
+        ),
       );
 
-      expect(
-        (await hosts()).firstWhere((h) => h.id == 'm').jumpHostId,
-        isNull,
-      );
+      expect((await hosts()).firstWhere((h) => h.id == 'm').jumpHostId, isNull);
       expect(
         result.warnings.any((w) => w.message.contains('not an SSH host')),
         isTrue,
@@ -716,15 +895,16 @@ void main() {
       final result = await service.importConfig(
         path: 'config',
         content: 'Host web\n  LocalForward 8080 localhost:80\n',
-        options: options(conflict: SshConfigConflictPolicy.overwrite,
-            keys: false),
+        options: options(
+          conflict: SshConfigConflictPolicy.overwrite,
+          keys: false,
+        ),
       );
 
       expect(result.removedTunnelRuleIds, ['rule1']);
     });
 
-    test('an IdentityFile that is not a private key is not imported',
-        () async {
+    test('an IdentityFile that is not a private key is not imported', () async {
       fs['/etc/passwd'] = 'root:x:0:0:root:/root:/bin/sh\n';
       final result = await service.importConfig(
         path: 'config',
@@ -741,36 +921,39 @@ void main() {
       );
     });
 
-    test('the default reader refuses non-regular and oversized files',
-        () async {
-      final dir = Directory.systemTemp.createTempSync('ssh-import-');
-      addTearDown(() => dir.deleteSync(recursive: true));
-      final big = File('${dir.path}/big')
-        ..writeAsStringSync(
-          '-----BEGIN OPENSSH PRIVATE KEY-----\n'
-          '${'A' * (SshConfigImportService.maxReadBytes + 1)}\n'
-          '-----END OPENSSH PRIVATE KEY-----\n',
+    test(
+      'the default reader refuses non-regular and oversized files',
+      () async {
+        final dir = Directory.systemTemp.createTempSync('ssh-import-');
+        addTearDown(() => dir.deleteSync(recursive: true));
+        final big = File('${dir.path}/big')
+          ..writeAsStringSync(
+            '-----BEGIN OPENSSH PRIVATE KEY-----\n'
+            '${'A' * (SshConfigImportService.maxReadBytes + 1)}\n'
+            '-----END OPENSSH PRIVATE KEY-----\n',
+          );
+        final real = SshConfigImportService(
+          db: db,
+          vaultKeyService: _FakeVaultKeyService(),
+          encryptionEngine: EncryptionEngine(),
+          homePath: dir.path,
+          environment: const {},
         );
-      final real = SshConfigImportService(
-        db: db,
-        vaultKeyService: _FakeVaultKeyService(),
-        encryptionEngine: EncryptionEngine(),
-        homePath: dir.path,
-        environment: const {},
-      );
 
-      final result = await real.importConfig(
-        path: 'config',
-        content: 'Host web\n  IdentityFile ${dir.path}\n'
-            '  IdentityFile ${big.path}\n',
-        options: options(),
-      );
+        final result = await real.importConfig(
+          path: 'config',
+          content:
+              'Host web\n  IdentityFile ${dir.path}\n'
+              '  IdentityFile ${big.path}\n',
+          options: options(),
+        );
 
-      expect(result.identitiesAdded, 0);
-      expect(
-        result.warnings.where((w) => w.message.contains('not readable')),
-        hasLength(2),
-      );
-    });
+        expect(result.identitiesAdded, 0);
+        expect(
+          result.warnings.where((w) => w.message.contains('not readable')),
+          hasLength(2),
+        );
+      },
+    );
   });
 }

@@ -225,13 +225,9 @@ class SshConfigImportService {
       final identityIdByPath = <String, String>{};
       final reportedIdentityIssuePaths = <String>{};
 
-      // hostIdByAlias is keyed by the config alias, unconditionally — pass 2
-      // and pass 3 use it to find the host a jump link/tunnel belongs to.
-      // hostIdByLowerLabel is keyed by the lowercased *label actually written
-      // to the DB* (which diverges from the alias under `duplicate`), and is
-      // only used by pass 2 to resolve what a ProxyJump target points at.
+      // Keyed by the config alias, unconditionally — pass 2 and pass 3 use it
+      // to find the host a jump link/tunnel belongs to.
       final hostIdByAlias = <String, String>{};
-      final hostIdByLowerLabel = <String, String>{};
       var hostsAdded = 0;
       var hostsUpdated = 0;
       var hostsSkipped = 0;
@@ -391,7 +387,6 @@ class SshConfigImportService {
               }
             }
             hostIdByAlias[draft.alias] = target.id;
-            hostIdByLowerLabel[draft.alias.toLowerCase()] = target.id;
             hostsUpdated++;
           } else {
             // duplicate
@@ -404,7 +399,6 @@ class SshConfigImportService {
               groupId: options.groupId,
             );
             hostIdByAlias[draft.alias] = id;
-            hostIdByLowerLabel[label.toLowerCase()] = id;
             hostsAdded++;
           }
         } else {
@@ -417,19 +411,20 @@ class SshConfigImportService {
           );
           usedLabels.add(draft.alias);
           hostIdByAlias[draft.alias] = id;
-          hostIdByLowerLabel[draft.alias.toLowerCase()] = id;
           hostsAdded++;
         }
       }
 
       // ── Pass 2: ProxyJump resolution ─────────────────────────────────────
-      final jumpTargetIds = <String, String>{}; // lowercased target -> host id
-      final existingByLowerLabel = {
-        for (final h in existingHosts) h.label.toLowerCase(): h.id,
-      };
-      final existingByLowerHostname = {
-        for (final h in existingHosts) h.hostname.toLowerCase(): h.id,
-      };
+      // Every host a ProxyJump may point at, this run's own first.
+      final importedIds = hostIdByAlias.values.toSet();
+      final current = await db.hostsDao.getHostsByWorkspace(
+        options.workspaceId,
+      );
+      final jumpCandidates = [
+        ...current.where((h) => importedIds.contains(h.id)),
+        ...current.where((h) => !importedIds.contains(h.id)),
+      ];
       // An overwritten Mosh or Local Shell host cannot ride a jump host: Mosh's
       // UDP does not travel through an SSH channel (the host form drops the
       // jump for the same reason).
@@ -449,16 +444,40 @@ class SshConfigImportService {
       var jumpHostsAdded = 0;
 
       Future<String?> resolveJump(SshJumpHostDraft jump, String alias) async {
-        final key = jump.host.toLowerCase();
-        final known =
-            jumpTargetIds[key] ??
-            hostIdByLowerLabel[key] ??
-            existingByLowerLabel[key] ??
-            existingByLowerHostname[key];
-        if (known != null) {
-          jumpTargetIds[key] = known;
-          return known;
+        // By name, then by address. Two jump hosts can share an address and
+        // differ in port, or in user, so neither is ignored. Only a name that
+        // is not itself the address, with no port next to it, stands for the
+        // host whatever its port.
+        final target = jump.target!;
+        String? find(bool Function(Host host) matches) {
+          final found = jumpCandidates.where(
+            (h) =>
+                matches(h) &&
+                (jump.username == null ||
+                    h.username == null ||
+                    h.username == jump.username),
+          );
+          return (found
+                      .where((h) => h.username == target.username)
+                      .firstOrNull ??
+                  found.firstOrNull)
+              ?.id;
         }
+
+        final name = jump.host.toLowerCase();
+        final address = target.hostname.toLowerCase();
+        final known =
+            find(
+              (h) =>
+                  h.label.toLowerCase() == name &&
+                  (h.port == target.port ||
+                      jump.port == null && h.hostname.toLowerCase() != name),
+            ) ??
+            find(
+              (h) =>
+                  h.hostname.toLowerCase() == address && h.port == target.port,
+            );
+        if (known != null) return known;
         if (!options.createMissingJumpHosts) {
           warnings.add(
             SshConfigWarning(
@@ -470,25 +489,26 @@ class SshConfigImportService {
           );
           return null;
         }
+        // The address as the label when the plain name is taken, by a host at
+        // the same address with another port, say.
+        final label = _freeLabel(
+          usedLabels,
+          usedLabels.contains(jump.host) ? target.address : jump.host,
+        );
         final id = await _insertHost(
           options.workspaceId,
-          label: jump.host,
-          draft: ResolvedSshConfig(
-            alias: jump.host,
-            hostname: jump.host,
-            username: jump.username,
-            port: jump.port ?? 22,
-          ),
+          label: label,
+          draft: target,
           identityId: null,
           groupId: options.groupId,
         );
-        jumpTargetIds[key] = id;
+        jumpCandidates.add((await db.hostsDao.getHostById(id))!);
         createdJumpIds.add(id);
         jumpHostsAdded++;
         warnings.add(
           SshConfigWarning(
             message:
-                'Created jump host "${jump.host}" with no credentials; give it '
+                'Created jump host "$label" with no credentials; give it '
                 'an identity before connecting through it (host $alias).',
           ),
         );

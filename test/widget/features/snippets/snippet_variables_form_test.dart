@@ -153,4 +153,32 @@ void main() {
     await tester.pumpAndSettle();
     expect(saved!.variables, isEmpty);
   });
+
+  testWidgets('a click outside asks before dropping an edited snippet', (
+    tester,
+  ) async {
+    const snippet = SnippetModel(
+      id: 'sn',
+      workspaceId: 'default',
+      title: 'Restart',
+      code: 'one\ntwo',
+    );
+    await open(tester, (_) {}, snippet: snippet);
+    // Untouched: closes without a question.
+    await tester.tapAt(const Offset(5, 5));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('snippet_save_button')), findsNothing);
+
+    await open(tester, (_) {}, snippet: snippet);
+    await tester.enterText(
+      find.byKey(const Key('snippet_code_field')),
+      'one\ntwo\nthree',
+    );
+    await tester.tapAt(const Offset(5, 5));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('discard_changes_button')), findsOneWidget);
+    await tester.tap(find.text('Keep editing'));
+    await tester.pumpAndSettle();
+    expect(find.text('one\ntwo\nthree'), findsOneWidget);
+  });
 }

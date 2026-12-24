@@ -48,11 +48,12 @@ class SshRemoteCommandSessionFactory implements RemoteCommandSessionFactory {
     // Opens a fresh PTY-less `/bin/sh` over the still-authenticated client;
     // used for the first channel and as `reopen`, mirroring
     // `McpSessionPool.open`.
+    late ShellChannel channel;
     Future<ShellChannel> openPtylessShell() async {
       final session = await connection.target.openExec(
         PersistentShellSession.remoteCommand,
       );
-      return SshShellChannel(session);
+      return channel = SshShellChannel(session);
     }
 
     PersistentShellSession? shell;
@@ -67,37 +68,56 @@ class SshRemoteCommandSessionFactory implements RemoteCommandSessionFactory {
       await connection.close();
       rethrow;
     }
-    return _SshRemoteCommandSession(shell, connection);
+    return _SshRemoteCommandSession(shell, connection, () => channel.isClosed);
   }
 }
 
 class _SshRemoteCommandSession implements RemoteCommandSession {
   final PersistentShellSession _shell;
   final McpConnection _connection;
+
+  /// True while the current shell is dead: it ended on its own after the last
+  /// command, and the next one would silently get a fresh one.
+  final bool Function() _shellEnded;
   bool _closed = false;
 
-  /// Set once a hung command forced a shell reset. Every later step on this
-  /// host then fails without running: its `cd`/exports are gone, and the
-  /// hung command may still be running detached, so a retry could start a
-  /// second copy of it.
-  bool _lostShell = false;
+  /// Why the shell the earlier steps ran in is gone, once it is. Every later
+  /// step on this host then fails without running: in the fresh shell its
+  /// `cd`/exports are missing, and `rm -rf "$DIR"/tmp` means something else.
+  String? _lostShell;
 
-  _SshRemoteCommandSession(this._shell, this._connection);
+  /// The command a retry may still run after [_lostShell] was set: the first
+  /// one, whose retry starts from the same fresh shell its first attempt did.
+  String? _retryable;
+  final Set<String> _commands = {};
+
+  _SshRemoteCommandSession(this._shell, this._connection, this._shellEnded);
+
+  static const _endedByStep =
+      'an earlier step ended the shell on this host (`exit`, `exec`, `set -e` '
+      'or a signal), so its `cd`/exports are gone. Put such a step in '
+      'parentheses, `( ... )`, to keep the shell.';
 
   @override
   Future<(String, int)> run(String command, Duration timeout) async {
-    if (_lostShell) {
-      throw const RemoteCommandException(
-        'Not run: an earlier step hung and the shell on this host was reset, '
-        'so its `cd`/exports are gone.',
-      );
+    if (_lostShell == null && _shellEnded()) _lostShell = _endedByStep;
+    if (_lostShell case final reason? when command != _retryable) {
+      throw ShellLostException('Not run: $reason');
     }
+    _lostShell = null;
+    _commands.add(command);
     final result = await _shell.run(command, timeout: timeout);
     // A command that ended the shell itself (`exit 0`, `set -e`) has a real
     // exit status; an unknown one means the connection dropped or a signal
     // killed the shell.
     final shellEnded =
         result.sessionReset && !result.interrupted && !result.timedOut;
+    if (shellEnded) {
+      _lostShell = _endedByStep;
+      _retryable = _commands.length == 1 && result.exitCode >= 0
+          ? command
+          : null;
+    }
     if (shellEnded && result.exitCode < 0) {
       throw const RemoteCommandException(
         'The shell ended without an exit status: the connection dropped or '
@@ -105,7 +125,14 @@ class _SshRemoteCommandSession implements RemoteCommandSession {
       );
     }
     if (!shellEnded && (result.interrupted || result.sessionReset)) {
-      if (result.sessionReset) _lostShell = true;
+      if (result.sessionReset) {
+        // Not retryable either: the hung command may still be running
+        // detached, and a retry could start a second copy of it.
+        _retryable = null;
+        _lostShell =
+            'an earlier step hung and the shell on this host was reset, so '
+            'its `cd`/exports are gone.';
+      }
       throw TimeoutException(
         result.sessionReset
             ? 'Command hung; the shell was reset and earlier `cd`/exports '

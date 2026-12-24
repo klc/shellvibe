@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:shellvibe/features/hosts/data/repositories/hosts_repository.dart';
 import 'package:shellvibe/features/hosts/presentation/dialogs/host_form_dialog.dart';
+import 'package:shellvibe/features/hosts/presentation/dialogs/host_group_form_dialog.dart';
 import 'package:shellvibe/shared/database/app_database.dart';
 import 'package:shellvibe/shared/providers/database_providers.dart';
 
@@ -171,5 +172,86 @@ void main() {
     expect(copy.port, 2222);
     expect(copy.mcpVisible, isFalse);
     expect(copy.mcpDefaultMode, 'readonly');
+  });
+
+  group('leaving with unsaved changes', () {
+    final discard = find.byKey(const Key('discard_changes_button'));
+
+    Future<void> show(WidgetTester tester, Widget dialog) async {
+      tester.view.physicalSize = const Size(1400, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [appDatabaseProvider.overrideWithValue(db)],
+          child: ShadTheme(
+            data: ShadThemeData(
+              colorScheme: const ShadSlateColorScheme.light(),
+              brightness: Brightness.light,
+            ),
+            child: MaterialApp(
+              home: Builder(
+                builder: (context) => TextButton(
+                  onPressed: () => showDialog<void>(
+                    context: context,
+                    builder: (_) => dialog,
+                  ),
+                  child: const Text('open'),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+    }
+
+    for (final (name, dialog, field) in [
+      (
+        'host',
+        const HostFormDialog(workspaceId: 'default'),
+        'host_label_input',
+      ),
+      (
+        'tag',
+        const HostGroupFormDialog(workspaceId: 'default'),
+        'group_name_input',
+      ),
+    ]) {
+      testWidgets('the $name form asks on a click outside', (tester) async {
+        await show(tester, dialog);
+        await tester.enterText(find.byKey(Key(field)), 'prod');
+        await tester.tapAt(const Offset(5, 5));
+        await tester.pumpAndSettle();
+        expect(discard, findsOneWidget);
+        await tester.tap(find.text('Keep editing'));
+        await tester.pumpAndSettle();
+        expect(find.text('prod'), findsOneWidget);
+
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        await tester.tap(discard);
+        await tester.pumpAndSettle();
+        expect(find.byKey(Key(field)), findsNothing);
+      });
+
+      testWidgets('an untouched $name form just closes', (tester) async {
+        await show(tester, dialog);
+        await tester.tapAt(const Offset(5, 5));
+        await tester.pumpAndSettle();
+        expect(discard, findsNothing);
+        expect(find.byKey(Key(field)), findsNothing);
+      });
+    }
+
+    testWidgets('Cancel closes without asking', (tester) async {
+      await show(tester, const HostFormDialog(workspaceId: 'default'));
+      await tester.enterText(find.byKey(const Key('host_label_input')), 'prod');
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+      expect(discard, findsNothing);
+      expect(find.byKey(const Key('host_label_input')), findsNothing);
+    });
   });
 }
