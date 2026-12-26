@@ -30,6 +30,16 @@ out="${3:-dist}"
 [[ -d "$app" ]] || { echo "No app bundle at $app" >&2; exit 1; }
 mkdir -p "$out"
 
+# Apple Silicon only. The app and the bridge come from different compilers, and
+# up to 1.17.0 they disagreed: a universal app around an arm64-only bridge.
+for binary in ShellVibe shellvibe-mcp; do
+  archs="$(lipo -archs "$app/Contents/MacOS/$binary")"
+  if [[ "$archs" != 'arm64' ]]; then
+    echo "$binary is built for '$archs', expected arm64 only." >&2
+    exit 1
+  fi
+done
+
 identity="${APPLE_SIGNING_IDENTITY:-}"
 suffix=''
 if [[ -z "$identity" ]]; then

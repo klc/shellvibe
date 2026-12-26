@@ -7,6 +7,12 @@ and release versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Removed
+
+- macOS: Intel Macs are no longer supported; the app needs Apple Silicon.
+  1.17.0 is the last release that opens on an Intel Mac, and AI Access did not
+  work there. The download is about 30% smaller.
+
 ## [1.17.0] - 2026-12-25
 
 ### Changed
