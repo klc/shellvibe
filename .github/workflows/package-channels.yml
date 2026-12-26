@@ -1,0 +1,63 @@
+name: Package Channels
+
+# Points the Homebrew tap (klc/homebrew-tap) at a published release.
+#
+# Runs when a person publishes the draft, not when the tag is pushed: a draft's
+# files are not downloadable, so an earlier update would hand users a 404. The
+# manual run repeats a failed update or adds a release published before this
+# workflow existed.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published version, without the v
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-channels
+  cancel-in-progress: false
+
+jobs:
+  homebrew:
+    name: Update the Homebrew tap
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Check out the tap
+        uses: actions/checkout@v6
+        with:
+          repository: klc/homebrew-tap
+          # A deploy key that can write to the tap and nothing else.
+          ssh-key: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+          path: tap
+
+      - name: Write the cask
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || format('v{0}', inputs.version) }}
+        run: tool/packaging/homebrew/render_cask.sh "${TAG#v}" tap/Casks/shellvibe.rb
+
+      - name: Push
+        working-directory: tap
+        run: |
+          set -euo pipefail
+          git add Casks/shellvibe.rb
+          if git diff --cached --quiet; then
+            echo 'The tap already has this version.'
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m "shellvibe $(sed -nE 's/^  version "(.*)"$/\1/p' Casks/shellvibe.rb)"
+          git push

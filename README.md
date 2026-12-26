@@ -111,7 +111,8 @@ to check them against. The macOS build requires **a Mac with Apple Silicon and
 macOS 12 (Monterey) or newer**; Windows and Linux carry no version floor beyond
 a current desktop. 1.17.0 is the last release that opens on Intel Macs.
 
-- **macOS** — open the DMG and drag ShellVibe to Applications. The app is
+- **macOS** — `brew install --cask klc/tap/shellvibe`, or open the DMG and
+  drag ShellVibe to Applications. The app is
   signed with a Developer ID and notarized by Apple, so it opens without a
   warning.
 - **Windows** — the installer is **not code-signed yet**, so SmartScreen says

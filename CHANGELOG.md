@@ -7,6 +7,11 @@ and release versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- macOS: install with Homebrew, `brew install --cask klc/tap/shellvibe`, and
+  update with `brew upgrade`.
+
 ### Removed
 
 - macOS: Intel Macs are no longer supported; the app needs Apple Silicon.
