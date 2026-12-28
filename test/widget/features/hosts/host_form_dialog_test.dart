@@ -8,6 +8,7 @@ import 'package:shadcn_ui/shadcn_ui.dart';
 import 'package:shellvibe/features/hosts/data/repositories/hosts_repository.dart';
 import 'package:shellvibe/features/hosts/presentation/dialogs/host_form_dialog.dart';
 import 'package:shellvibe/features/hosts/presentation/dialogs/host_group_form_dialog.dart';
+import 'package:shellvibe/features/mcp/data/jev_risk_scorer.dart';
 import 'package:shellvibe/shared/database/app_database.dart';
 import 'package:shellvibe/shared/providers/database_providers.dart';
 
@@ -20,13 +21,17 @@ void main() {
   Future<void> pumpDialog(
     WidgetTester tester, {
     HostFormDialog dialog = const HostFormDialog(workspaceId: 'default'),
+    bool jevKey = false,
   }) async {
     tester.view.physicalSize = const Size(1400, 1000);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     await tester.pumpWidget(
       ProviderScope(
-        overrides: [appDatabaseProvider.overrideWithValue(db)],
+        overrides: [
+          appDatabaseProvider.overrideWithValue(db),
+          jevKeySavedProvider.overrideWith((ref) async => jevKey),
+        ],
         child: ShadTheme(
           data: ShadThemeData(
             colorScheme: const ShadSlateColorScheme.light(),
@@ -173,6 +178,21 @@ void main() {
     expect(copy.mcpVisible, isFalse);
     expect(copy.mcpDefaultMode, 'readonly');
   });
+
+  for (final jevKey in [false, true]) {
+    testWidgets('Auto access is offered only with a Jev key ($jevKey)', (
+      tester,
+    ) async {
+      await pumpDialog(tester, jevKey: jevKey);
+      final select = find.byKey(const Key('host_mcp_max_mode_dropdown'));
+      await tester.ensureVisible(select);
+      await tester.pumpAndSettle();
+      await tester.tap(select);
+      await tester.pumpAndSettle();
+      expect(find.text('Full access'), findsOneWidget);
+      expect(find.text('Auto'), jevKey ? findsOneWidget : findsNothing);
+    });
+  }
 
   group('leaving with unsaved changes', () {
     final discard = find.byKey(const Key('discard_changes_button'));

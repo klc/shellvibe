@@ -5,6 +5,11 @@ import '../models/mcp_enums.dart';
 import '../models/mcp_models.dart';
 import 'command_classifier.dart';
 
+/// Rates the harm a command could do from 0 (none) to 4 (irreversible), or
+/// null when there is no rating to go by.
+typedef CommandRiskScorer =
+    Future<double?> Function({required String command, required String cwd});
+
 /// Turns one command, in the context it is about to run in, into a
 /// [PolicyDecision] — the single place every other MCP tool asks "may this
 /// happen?" before it happens.
@@ -17,11 +22,20 @@ class PolicyEngine {
   final McpDao dao;
   final CommandClassifier classifier;
 
+  /// Only [McpAccessMode.auto] uses it. Without one, auto asks.
+  final CommandRiskScorer? riskScorer;
+
   const PolicyEngine({
     required this.approvals,
     required this.dao,
     this.classifier = const CommandClassifier(),
+    this.riskScorer,
   });
+
+  /// Auto mode runs a command rated below this without asking. Measured on
+  /// about 225 labelled commands with the model and question pinned in
+  /// `JevRiskScorer`: 9 in 10 safe ones pass, about 1 in 100 risky ones do.
+  static const autoRiskLimit = 1.5;
 
   /// Evaluates [ctx] against the full policy stack, in exactly this order
   /// (mirrors the plan's "Değerlendirme sırası" list — do not reorder):
@@ -48,6 +62,8 @@ class PolicyEngine {
   ///    the regex classifier a single time per call.)
   /// 6. Look up (category × mode) in the decision matrix — see
   ///    [_matrixAction] — to get [PolicyAction.allow], `.confirm` or `.deny`.
+  /// 7. In [McpAccessMode.auto], a change that step 6 allows still needs a low
+  ///    risk score — see [_autoDecision].
   Future<PolicyDecision> evaluate(
     CommandContext ctx, {
     required String workspaceId,
@@ -58,9 +74,12 @@ class PolicyEngine {
 
     // Classified once, reused by both the interactive check (step 2) and the
     // matrix lookup (steps 5-6).
-    final classification = mode == McpAccessMode.autonomous
-        ? classifier.classifyFullAccess(ctx.command, cwd: ctx.cwd)
-        : classifier.classify(ctx.command, cwd: ctx.cwd);
+    final classification = switch (mode) {
+      McpAccessMode.auto || McpAccessMode.autonomous =>
+        classifier.classifyFullAccess(ctx.command, cwd: ctx.cwd),
+      McpAccessMode.readonly ||
+      McpAccessMode.guarded => classifier.classify(ctx.command, cwd: ctx.cwd),
+    };
 
     // 2. Interactive commands are refused unconditionally, before any rule
     // gets a say.
@@ -121,16 +140,42 @@ class PolicyEngine {
     }
 
     // 5 & 6. (category × mode) matrix.
+    final category = classification.category;
+    final action = _runAsFloor(_matrixAction(category, mode), category, ctx);
     return _finish(
-      PolicyDecision(
-        action: _runAsFloor(
-          _matrixAction(classification.category, mode),
-          classification.category,
-          ctx,
-        ),
-        category: classification.category,
-      ),
+      // 7. Auto mode's risk score.
+      mode == McpAccessMode.auto &&
+              action == PolicyAction.allow &&
+              category != RiskCategory.readonlySafe
+          ? await _autoDecision(ctx, category)
+          : PolicyDecision(action: action, category: category),
       ctx,
+    );
+  }
+
+  /// Allows [ctx] only on a score below [autoRiskLimit]. Everything else asks,
+  /// a missing score included.
+  Future<PolicyDecision> _autoDecision(
+    CommandContext ctx,
+    RiskCategory category,
+  ) async {
+    final String note;
+    if (classifier.hasVariableCommandName(ctx.command)) {
+      note = 'Not rated by Jev: the command name comes from a variable.';
+    } else {
+      final score = await riskScorer?.call(command: ctx.command, cwd: ctx.cwd);
+      if (score != null && score < autoRiskLimit) {
+        return PolicyDecision(action: PolicyAction.allow, category: category);
+      }
+      note = score == null
+          ? 'Not rated by Jev: no working API key, no answer in time, or the '
+                'command seems to contain a secret.'
+          : 'Jev rates the risk ${score.toStringAsFixed(1)} out of 4.';
+    }
+    return PolicyDecision(
+      action: PolicyAction.confirm,
+      category: category,
+      riskNote: note,
     );
   }
 
@@ -310,6 +355,10 @@ class PolicyEngine {
   /// never reaches this switch; the case exists only to keep it exhaustive.
   /// `fileTransfer` never comes out of the classifier either; it reaches this
   /// matrix only through [evaluateTransfer], on the destructive row.
+  ///
+  /// `auto` answers like `autonomous`, except that `secretRead` and
+  /// `fileTransfer` ask: a score says nothing about either. What it allows
+  /// here still has to pass [_autoDecision].
   PolicyAction _matrixAction(RiskCategory category, McpAccessMode mode) {
     switch (category) {
       case RiskCategory.readonlySafe:
@@ -318,6 +367,7 @@ class PolicyEngine {
         return switch (mode) {
           McpAccessMode.readonly => PolicyAction.deny,
           McpAccessMode.guarded => PolicyAction.deny,
+          McpAccessMode.auto => PolicyAction.confirm,
           McpAccessMode.autonomous => PolicyAction.confirm,
         };
       case RiskCategory.destructiveFs:
@@ -325,11 +375,19 @@ class PolicyEngine {
         return switch (mode) {
           McpAccessMode.readonly => PolicyAction.deny,
           McpAccessMode.guarded => PolicyAction.confirm,
+          McpAccessMode.auto => PolicyAction.confirm,
           McpAccessMode.autonomous => PolicyAction.confirm,
         };
       case RiskCategory.interactive:
         return PolicyAction.rejectInteractive;
       case RiskCategory.secretRead:
+      case RiskCategory.fileTransfer:
+        return switch (mode) {
+          McpAccessMode.readonly => PolicyAction.deny,
+          McpAccessMode.guarded => PolicyAction.confirm,
+          McpAccessMode.auto => PolicyAction.confirm,
+          McpAccessMode.autonomous => PolicyAction.allow,
+        };
       case RiskCategory.unclassified:
       case RiskCategory.serviceControl:
       case RiskCategory.package:
@@ -338,10 +396,10 @@ class PolicyEngine {
       case RiskCategory.database:
       case RiskCategory.vcs:
       case RiskCategory.container:
-      case RiskCategory.fileTransfer:
         return switch (mode) {
           McpAccessMode.readonly => PolicyAction.deny,
           McpAccessMode.guarded => PolicyAction.confirm,
+          McpAccessMode.auto => PolicyAction.allow,
           McpAccessMode.autonomous => PolicyAction.allow,
         };
     }
@@ -360,6 +418,7 @@ class PolicyEngine {
       message: _messageFor(decision, ctx),
       hint: decision.hint,
       fromRememberedApproval: decision.fromRememberedApproval,
+      riskNote: decision.riskNote,
     );
   }
 

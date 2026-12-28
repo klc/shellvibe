@@ -143,7 +143,7 @@ const List<McpToolDefinition> kMcpToolCatalog = [
         },
         'requestedMode': {
           'type': 'string',
-          'enum': ['readonly', 'guarded', 'autonomous'],
+          'enum': ['readonly', 'guarded', 'auto', 'autonomous'],
           'description':
               'Access mode to request for every host in this call. Never '
               'granted above a host\'s own maxMode (see list_hosts), and the '

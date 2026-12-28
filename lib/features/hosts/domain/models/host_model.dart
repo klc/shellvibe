@@ -32,8 +32,8 @@ class HostModel {
   /// False hides this host from AI agents (MCP) entirely.
   final bool mcpVisible;
 
-  /// The most an AI agent may be granted here: `readonly`, `guarded` or
-  /// `autonomous`. Stored in the `mcpDefaultMode` column.
+  /// The most an AI agent may be granted here: `readonly`, `guarded`,
+  /// `auto` or `autonomous`. Stored in the `mcpDefaultMode` column.
   final String mcpMaxMode;
 
   /// `user@hostname:port`, the user part omitted when there is none.

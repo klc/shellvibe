@@ -154,7 +154,7 @@ flutter test
 - Identity secrets (passwords, private keys, passphrases) are encrypted with a random Data Encryption Key (DEK). With a master password configured, the DEK is stored only in its AES-256-GCM wrapped form and the plaintext copy is purged from the keychain.
 - Failed unlock attempts trigger exponential back-off lockout (30s → … → 1h).
 - SFTP operations mitigate path-traversal (slip) attacks and uploads use atomic temp-file + rename commits.
-- AI access is off by default in every workspace. When it is on, the MCP server listens on `127.0.0.1` only, an agent sees a host as an opaque id rather than a hostname or credential, each host has its own AI access switch and a max access level (Read only, Ask before changes or Full access) that no grant or approval can exceed, every command, file transfer, access request and run is written to an audit log, and one button cuts all agent access.
+- AI access is off by default in every workspace. When it is on, the MCP server listens on `127.0.0.1` only, an agent sees a host as an opaque id rather than a hostname or credential, each host has its own AI access switch and a max access level (Read only, Ask before changes, Auto or Full access) that no grant or approval can exceed, every command, file transfer, access request and run is written to an audit log, and one button cuts all agent access.
 
 ### macOS App Sandbox is disabled
 

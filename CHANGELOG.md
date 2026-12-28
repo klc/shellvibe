@@ -11,6 +11,11 @@ and release versions follow [Semantic Versioning](https://semver.org/).
 
 - macOS: install with Homebrew, `brew install --cask klc/tap/shellvibe`, and
   update with `brew upgrade`.
+- AI Access: Auto, a max access level between Ask before changes and Full
+  access. TypeSafe's Jev rates each command that would change something, with
+  your own API key: low-risk ones run, the rest ask. Deleting files, `sudo`,
+  secrets, file transfers and unreadable scripts always ask, and so does
+  everything Jev cannot rate.
 
 ### Changed
 

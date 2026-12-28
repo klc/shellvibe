@@ -105,6 +105,28 @@ void main() {
     );
   });
 
+  testWidgets('shows why auto mode asks, when given', (tester) async {
+    await open(tester, 'ls');
+    expect(find.byKey(const Key('mcp_command_risk_note')), findsNothing);
+
+    await open(
+      tester,
+      '',
+      request: const CommandApprovalRequest(
+        clientId: 'c1',
+        clientName: 'Claude Code',
+        hostId: 'h1',
+        hostLabel: 'web-1',
+        command: 'systemctl stop nginx',
+        cwd: '/',
+        category: RiskCategory.serviceControl,
+        canRemember: true,
+        riskNote: 'Jev rates this 3.0 of 4.',
+      ),
+    );
+    expect(find.text('Jev rates this 3.0 of 4.'), findsOneWidget);
+  });
+
   testWidgets('shows every line of a multi-line command and warns', (
     tester,
   ) async {

@@ -2216,8 +2216,8 @@ class Host extends DataClass implements Insertable<Host> {
   /// False hides this host entirely from MCP `list_hosts` output.
   final bool mcpVisible;
 
-  /// The most an AI agent may be granted on this host (`readonly`, `guarded`
-  /// or `autonomous`). The name predates its use as a ceiling.
+  /// The most an AI agent may be granted on this host (`readonly`, `guarded`,
+  /// `auto` or `autonomous`). The name predates its use as a ceiling.
   final String mcpDefaultMode;
   const Host({
     required this.id,

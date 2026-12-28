@@ -271,6 +271,14 @@ class _McpCommandApprovalDialogState extends State<McpCommandApprovalDialog> {
                   ),
                 ],
               ),
+              if (request.riskNote case final riskNote?) ...[
+                const SizedBox(height: 4),
+                Text(
+                  riskNote,
+                  key: const Key('mcp_command_risk_note'),
+                  style: bodyStyle?.copyWith(color: tokens.textSecondary),
+                ),
+              ],
               // Labelled as the agent's claim: what is approved is the
               // command in the box below, which stays on screen in full.
               if (request.description case final description?) ...[

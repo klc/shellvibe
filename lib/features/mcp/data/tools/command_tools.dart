@@ -205,6 +205,7 @@ class RunCommandTool with McpArgReaders implements McpToolHandler {
           category: decision.category,
           canRemember: policyEngine.canRemember(decision.category),
           description: description,
+          riskNote: decision.riskNote,
           cancellation: ctx.cancellation,
         );
         final approval = await approvalCoordinator.requestCommandApproval(
