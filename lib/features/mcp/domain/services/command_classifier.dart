@@ -117,6 +117,117 @@ class CommandClassifier {
     );
   }
 
+  /// [classify] for Full access, which asks only about deleting files,
+  /// running as another user and what cannot be read.
+  ///
+  /// Three things differ. A delete or `sudo` anywhere in the command wins over
+  /// every category that mode allows (`cat .env; rm x` is a delete). `sed -i`
+  /// is an edit like any other, not a delete. And a command substitution is
+  /// read instead of being opaque as such; it stays [RiskCategory.opaqueExec]
+  /// when its output is what runs (`$(x) -rf /`, `bash <(curl …)`) or its text
+  /// cannot be taken apart.
+  CommandClassification classifyFullAccess(String command, {String cwd = ''}) {
+    final plain = classify(command, cwd: cwd);
+    if (plain.category == RiskCategory.interactive ||
+        plain.category == RiskCategory.readonlySafe) {
+      return plain;
+    }
+
+    final trimmed = command.trim();
+    final pieces = <String>{};
+    var result = plain;
+    for (final text in {trimmed, trimmed.replaceAll('\\\n', '')}) {
+      pieces.add(text);
+      if (_matchOpaqueExec(text, substitution: false) != null) return plain;
+      if (!_commandSubstitution.hasMatch(text)) continue;
+
+      final opened = _openSubstitutions(text);
+      if (opened == null || opened.any(_runsSubstitution)) return plain;
+      final inner = classify(opened.join('\n'), cwd: cwd);
+      if (inner.category == RiskCategory.opaqueExec ||
+          inner.category == RiskCategory.interactive) {
+        return plain;
+      }
+      // Its output can still turn a read into something else.
+      result = inner.category == RiskCategory.readonlySafe
+          ? const CommandClassification(RiskCategory.unclassified)
+          : inner;
+      // Cut at every edge as well: a `)` in quotes can end a substitution
+      // early above and leave its commands looking like arguments.
+      pieces
+        ..addAll(opened)
+        ..add(text.replaceAll(_substitutionEdge, '\n'));
+    }
+
+    for (final segment in pieces.expand(_splitSegments)) {
+      final s = _runCommand(segment);
+      final asks =
+          _checkPrivilege(s) ?? _checkDestructiveFs(s, sedInPlace: false);
+      if (asks != null) {
+        return CommandClassification(asks.category, reason: asks.reason);
+      }
+    }
+    // Only `sed -i` gets here as destructive.
+    if (result.category == RiskCategory.destructiveFs) {
+      return CommandClassification(
+        RiskCategory.unclassified,
+        reason: result.reason,
+      );
+    }
+    return result;
+  }
+
+  static final RegExp _substitutionEdge = RegExp(r'[$<>]?\(|[)`]');
+  static final RegExp _backticks = RegExp('`([^`]*)`');
+  static final RegExp _innermostParens = RegExp(r'([$<>]?)\(([^()]*)\)');
+
+  /// Stands for the output of a substitution in [_openSubstitutions].
+  static const _output = '\x02';
+
+  /// [text] with every substitution replaced by [_output], followed by the
+  /// text of each one, or null when the parentheses do not add up.
+  static List<String>? _openSubstitutions(String text) {
+    if (text.contains(r'\`')) return null;
+    final inner = <String>[];
+    var rest = text.replaceAllMapped(_backticks, (m) {
+      inner.add(m[1]!);
+      return _output;
+    });
+    final pieces = <String>[];
+    for (var i = -1; i < inner.length; i++) {
+      if (i >= 0) rest = inner[i];
+      while (_innermostParens.hasMatch(rest)) {
+        rest = rest.replaceAllMapped(_innermostParens, (m) {
+          if (m[1]!.isEmpty) return ' ${m[2]} ';
+          pieces.add(m[2]!);
+          return _output;
+        });
+      }
+      if (rest.contains(RegExp('[()`]'))) return null;
+      pieces.add(rest);
+    }
+    return pieces;
+  }
+
+  /// `X="… …"`, whose blanks would make its second word the command word.
+  static final RegExp _quotedAssignment = RegExp(r'\b[A-Za-z_]\w*="[^"]*"');
+  static final RegExp _outputAsCommand = RegExp('^\\s*\\S*$_output');
+
+  /// A shell or interpreter handed [_output] as its script or inside `-c`.
+  static final RegExp _outputAsScript = RegExp(
+    r'(?:(?:^|[\s/])(?:(?:ba|z|da|k)?sh|python[\d.]*|perl|ruby|node|php)'
+    r'|^\s*(?:source|\.))(?:\s+-\S+)*(?:[\s<]*|\s+-\w*[ce]\s.*)'
+    '$_output',
+  );
+
+  /// Whether a command in [piece] is, or is a script made of, the output of
+  /// a substitution.
+  static bool _runsSubstitution(String piece) =>
+      piece.split(_operatorSplit).any((segment) {
+        final s = _runCommand(segment.replaceAll(_quotedAssignment, ''));
+        return _outputAsCommand.hasMatch(s) || _outputAsScript.hasMatch(s);
+      });
+
   // ---------------------------------------------------------------------
   // Severity ranking used to pick the worst segment of a compound command.
   // ---------------------------------------------------------------------
@@ -221,7 +332,7 @@ class CommandClassifier {
     caseSensitive: false,
   );
 
-  String? _matchOpaqueExec(String command) {
+  String? _matchOpaqueExec(String command, {bool substitution = true}) {
     if (_pipeIntoShell.hasMatch(command)) {
       return 'pipes its output into a shell interpreter, so the classifier '
           'cannot see what actually runs';
@@ -233,7 +344,7 @@ class CommandClassifier {
     if (_evalUsage.hasMatch(command)) {
       return '`eval` executes an opaque string the classifier cannot read';
     }
-    if (_commandSubstitution.hasMatch(command)) {
+    if (substitution && _commandSubstitution.hasMatch(command)) {
       return 'embeds a command substitution (`\$(…)`, backticks or `<(…)`) '
           'whose contents the classifier cannot see';
     }
@@ -725,7 +836,7 @@ class CommandClassifier {
     caseSensitive: false,
   );
 
-  _SegmentResult? _checkDestructiveFs(String s) {
+  _SegmentResult? _checkDestructiveFs(String s, {bool sedInPlace = true}) {
     if (_rmLead.hasMatch(s)) {
       return const _SegmentResult(
         RiskCategory.destructiveFs,
@@ -774,7 +885,7 @@ class CommandClassifier {
         reason: '`find … -exec rm` removes every file it matches',
       );
     }
-    if (_sedInPlace.hasMatch(s)) {
+    if (sedInPlace && _sedInPlace.hasMatch(s)) {
       return const _SegmentResult(
         RiskCategory.destructiveFs,
         reason: '`sed -i` overwrites the file in place',

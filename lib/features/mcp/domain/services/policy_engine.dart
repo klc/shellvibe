@@ -58,7 +58,9 @@ class PolicyEngine {
 
     // Classified once, reused by both the interactive check (step 2) and the
     // matrix lookup (steps 5-6).
-    final classification = classifier.classify(ctx.command, cwd: ctx.cwd);
+    final classification = mode == McpAccessMode.autonomous
+        ? classifier.classifyFullAccess(ctx.command, cwd: ctx.cwd)
+        : classifier.classify(ctx.command, cwd: ctx.cwd);
 
     // 2. Interactive commands are refused unconditionally, before any rule
     // gets a say.
@@ -165,10 +167,10 @@ class PolicyEngine {
   /// - [RiskCategory.opaqueExec] must be looked at every single time,
   ///   everywhere, because the classifier could not read what it actually
   ///   runs — remembering it would mean trusting a blank check forever.
-  /// - [RiskCategory.secretRead] must be looked at every single time,
-  ///   everywhere. The matrix never auto-allows it, and a remembered
-  ///   approval would turn one "yes" into an agent that reads the same
-  ///   credentials unasked from then on.
+  /// - [RiskCategory.secretRead] must be looked at every single time it is
+  ///   asked about. A remembered approval would turn one "yes" into an agent
+  ///   that reads the same credentials unasked from then on; only Full access
+  ///   on the host grants that.
   bool canRemember(RiskCategory category) => !_alwaysAsks(category);
 
   /// Decides one `upload_file` / `download_file` call from the facts the
@@ -178,11 +180,11 @@ class PolicyEngine {
   /// A credential path on either end is [RiskCategory.secretRead]; a
   /// transfer over an existing file, remote or local, is
   /// [RiskCategory.destructiveFs]; anything else is
-  /// [RiskCategory.fileTransfer]. Each goes through [_matrixAction], with one
-  /// exception: a download without a credential path asks in readonly
-  /// instead of being denied — and is not simply allowed there either,
-  /// because unlike `cat` through `run_command` the bytes never pass through
-  /// `OutputRedactor`.
+  /// [RiskCategory.fileTransfer]. Each goes through [_matrixAction], with two
+  /// exceptions, both because unlike `cat` through `run_command` the bytes
+  /// never pass through `OutputRedactor`: a download without a credential
+  /// path asks in readonly instead of being denied, and a credential path
+  /// still asks in autonomous, where it may also be a key on this device.
   ///
   /// User policy rules (`McpPolicyRules`) are command-text patterns, so they
   /// are not applied here, and no remembered approval answers a transfer:
@@ -203,6 +205,8 @@ class PolicyEngine {
             category != RiskCategory.secretRead &&
             mode == McpAccessMode.readonly
         ? PolicyAction.confirm
+        : touchesCredentialPath && mode == McpAccessMode.autonomous
+        ? PolicyAction.confirm
         : _matrixAction(category, mode);
     return PolicyDecision(
       action: action,
@@ -219,7 +223,7 @@ class PolicyEngine {
     );
   }
 
-  /// Categories a human is asked about on every call.
+  /// Categories whose approval is never remembered.
   static bool _alwaysAsks(RiskCategory category) =>
       category == RiskCategory.opaqueExec ||
       category == RiskCategory.secretRead;
@@ -296,12 +300,13 @@ class PolicyEngine {
   /// the plan's table collapses all of these into a single "yıkıcı
   /// kategoriler" (destructive categories) row. `readonlySafe` always allows.
   /// `opaqueExec` never reaches `allow` from this matrix (deny/deny/confirm).
-  /// `secretRead` never does either (deny/confirm/confirm): output masking
-  /// only catches the secret shapes it knows, so reading a credential file is
-  /// always a human's call. `destructiveFs` and `privilege` are
-  /// deny/confirm/confirm as well: deleting files and running as root stay a
-  /// human's call even in autonomous mode. Unlike `secretRead` they can still
-  /// be remembered ([canRemember]). `interactive` is handled in step 2 and
+  /// `secretRead` is deny/confirm/allow: output masking only catches the
+  /// secret shapes it knows, so Full access does hand credentials to the
+  /// agent. `destructiveFs` and `privilege` are deny/confirm/confirm:
+  /// deleting files and running as root stay a human's call even in
+  /// autonomous mode, but can be remembered ([canRemember]).
+  /// `CommandClassifier.classifyFullAccess` makes sure neither hides behind a
+  /// category that mode allows. `interactive` is handled in step 2 and
   /// never reaches this switch; the case exists only to keep it exhaustive.
   /// `fileTransfer` never comes out of the classifier either; it reaches this
   /// matrix only through [evaluateTransfer], on the destructive row.
@@ -315,7 +320,6 @@ class PolicyEngine {
           McpAccessMode.guarded => PolicyAction.deny,
           McpAccessMode.autonomous => PolicyAction.confirm,
         };
-      case RiskCategory.secretRead:
       case RiskCategory.destructiveFs:
       case RiskCategory.privilege:
         return switch (mode) {
@@ -325,6 +329,7 @@ class PolicyEngine {
         };
       case RiskCategory.interactive:
         return PolicyAction.rejectInteractive;
+      case RiskCategory.secretRead:
       case RiskCategory.unclassified:
       case RiskCategory.serviceControl:
       case RiskCategory.package:

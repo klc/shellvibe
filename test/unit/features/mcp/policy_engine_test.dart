@@ -229,7 +229,7 @@ void main() {
       () async {
         // Rows like this could be written before secretRead stopped being
         // rememberable. They must not keep answering for the user.
-        await grant(mode: McpAccessMode.autonomous);
+        await grant(mode: McpAccessMode.guarded);
         await approvalRepo.remember(
           clientId: 'client-1',
           hostId: 'host-1',
@@ -239,7 +239,7 @@ void main() {
         );
 
         final decision = await engine.evaluate(
-          ctx(command: 'cat /home/user/.env', mode: McpAccessMode.autonomous),
+          ctx(command: 'cat /home/user/.env', mode: McpAccessMode.guarded),
           workspaceId: 'default',
         );
 
@@ -248,12 +248,12 @@ void main() {
       },
     );
 
-    test('secretRead is deny/confirm/confirm across readonly/guarded/'
-        'autonomous — reading credentials is never auto-approved', () async {
+    test('secretRead is deny/confirm/allow across readonly/guarded/'
+        'autonomous', () async {
       const expectByMode = {
         McpAccessMode.readonly: PolicyAction.deny,
         McpAccessMode.guarded: PolicyAction.confirm,
-        McpAccessMode.autonomous: PolicyAction.confirm,
+        McpAccessMode.autonomous: PolicyAction.allow,
       };
       for (final command in [
         'cat /home/user/.env',
@@ -708,13 +708,42 @@ void main() {
     }
   });
 
+  test('a substitution is read in autonomous mode only', () async {
+    for (final (mode, action) in [
+      (McpAccessMode.readonly, PolicyAction.deny),
+      (McpAccessMode.guarded, PolicyAction.deny),
+      (McpAccessMode.autonomous, PolicyAction.allow),
+    ]) {
+      final decision = await engine.evaluate(
+        ctx(command: r'echo "$(date)"', mode: mode),
+        workspaceId: 'default',
+      );
+      expect(decision.action, action, reason: mode.name);
+    }
+  });
+
+  test('a delete or sudo next to an allowed category still asks in '
+      'autonomous mode', () async {
+    for (final command in [
+      'cat .env; rm -rf /srv/x',
+      'docker rm web && rm -rf /srv/x',
+      r'echo $(sudo id)',
+    ]) {
+      final decision = await engine.evaluate(
+        ctx(command: command, mode: McpAccessMode.autonomous),
+        workspaceId: 'default',
+      );
+      expect(decision.action, PolicyAction.confirm, reason: command);
+    }
+  });
+
   test('the session directory is part of what a command reads', () async {
     for (final (cwd, action) in [
       ('/srv/app', PolicyAction.allow),
       ('/root/.ssh', PolicyAction.confirm),
     ]) {
       final decision = await engine.evaluate(
-        ctx(command: 'cat config', cwd: cwd, mode: McpAccessMode.autonomous),
+        ctx(command: 'cat config', cwd: cwd, mode: McpAccessMode.guarded),
         workspaceId: 'default',
       );
       expect(decision.action, action, reason: cwd);

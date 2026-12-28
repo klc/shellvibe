@@ -21,7 +21,7 @@ enum McpAccessMode {
   guarded,
 
   /// Risky commands run without asking, except deleting files, running as
-  /// another user, reading secrets and unreadable scripts, which still ask.
+  /// another user and unreadable scripts, which still ask.
   autonomous;
 
   static McpAccessMode fromName(String value) => switch (value) {
