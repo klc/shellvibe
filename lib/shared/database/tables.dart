@@ -96,8 +96,8 @@ class Hosts extends Table {
   /// False hides this host entirely from MCP `list_hosts` output.
   BoolColumn get mcpVisible => boolean().withDefault(const Constant(true))();
 
-  /// The most an AI agent may be granted on this host (`readonly`, `guarded`
-  /// or `autonomous`). The name predates its use as a ceiling.
+  /// The most an AI agent may be granted on this host (`readonly`, `guarded`,
+  /// `auto` or `autonomous`). The name predates its use as a ceiling.
   TextColumn get mcpDefaultMode =>
       text().withDefault(const Constant('guarded'))();
 
@@ -469,7 +469,7 @@ class McpHostGrants extends Table {
       text().references(McpClients, #id, onDelete: KeyAction.cascade)();
   TextColumn get hostId =>
       text().references(Hosts, #id, onDelete: KeyAction.cascade)();
-  TextColumn get mode => text()(); // 'readonly' | 'guarded' | 'autonomous'
+  TextColumn get mode => text()(); // a McpAccessMode name
   DateTimeColumn get grantedAt => dateTime()();
 
   /// Null means a permanent grant. Otherwise the grant is invalid from this

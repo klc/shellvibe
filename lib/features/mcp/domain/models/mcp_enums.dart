@@ -20,6 +20,10 @@ enum McpAccessMode {
   /// Risky commands are surfaced to the user for approval before they run.
   guarded,
 
+  /// Between the two: what [autonomous] would run without asking runs only
+  /// when Jev rates it low risk and it reads no secret. Everything else asks.
+  auto,
+
   /// Risky commands run without asking, except deleting files, running as
   /// another user and unreadable scripts, which still ask.
   autonomous;
@@ -27,6 +31,7 @@ enum McpAccessMode {
   static McpAccessMode fromName(String value) => switch (value) {
     'readonly' => McpAccessMode.readonly,
     'guarded' => McpAccessMode.guarded,
+    'auto' => McpAccessMode.auto,
     'autonomous' => McpAccessMode.autonomous,
     // An unknown persisted value must never widen access.
     _ => McpAccessMode.readonly,
@@ -35,6 +40,7 @@ enum McpAccessMode {
   String get label => switch (this) {
     McpAccessMode.readonly => 'Read only',
     McpAccessMode.guarded => 'Ask before changes',
+    McpAccessMode.auto => 'Auto',
     McpAccessMode.autonomous => 'Full access',
   };
 

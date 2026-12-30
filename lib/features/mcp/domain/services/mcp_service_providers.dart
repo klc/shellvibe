@@ -1,6 +1,7 @@
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../../shared/providers/database_providers.dart';
+import '../../data/jev_risk_scorer.dart';
 import '../../data/repositories/mcp_repository_providers.dart';
 import 'approval_coordinator.dart';
 import 'policy_engine.dart';
@@ -16,6 +17,7 @@ PolicyEngine policyEngine(Ref ref) {
   return PolicyEngine(
     approvals: ref.watch(mcpApprovalRepositoryProvider),
     dao: ref.watch(mcpDaoProvider),
+    riskScorer: ref.watch(jevRiskScorerProvider).score,
   );
 }
 

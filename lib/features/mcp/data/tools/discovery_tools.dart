@@ -436,7 +436,7 @@ class RequestHostAccessTool with McpArgReaders implements McpToolHandler {
     if (!McpAccessMode.values.any((m) => m.name == raw)) {
       throw McpToolException(
         McpErrorCode.internal,
-        'Argument "requestedMode" must be "readonly", "guarded" or '
+        'Argument "requestedMode" must be "readonly", "guarded", "auto" or '
         '"autonomous", got "$raw".',
       );
     }

@@ -40,12 +40,17 @@ body lines that end in `dummybodyline1` and `dummybodyline2`.
 device_handoff_test.dart plays the server against the QR handoff; its account
 key is 'YWNj...MC0=', the base64 of the text "account-key-account-key-account-".
 
+jev_risk_scorer_test.dart checks that commands holding a password or token are
+never sent to Jev. Every credential in it is the made-up password 'hunter2', once
+as the base64 'aHVudGVyMg==' in a curl Authorization header.
+
 Podfile.lock records a checksum per pod, which reads as an API key.
 """
 paths = [
   '''^test/unit/features/mcp/output_redactor_test\.dart$''',
   '''^test/unit/features/mcp/output_redactor_partial_key_test\.dart$''',
   '''^test/unit/features/mcp/runbook_tools_test\.dart$''',
+  '''^test/unit/features/mcp/jev_risk_scorer_test\.dart$''',
   '''^test/unit/features/vault/identities_notifier_test\.dart$''',
   '''^test/unit/features/hosts/ssh_config_import_service_test\.dart$''',
   '''^test/unit/core/sync/device_handoff_test\.dart$''',

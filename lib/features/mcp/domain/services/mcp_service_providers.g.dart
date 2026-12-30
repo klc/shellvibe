@@ -61,7 +61,7 @@ final class PolicyEngineProvider
   }
 }
 
-String _$policyEngineHash() => r'19d47406aa142845d3780729788c2e9ddc08b31d';
+String _$policyEngineHash() => r'42e9296a8fde4ba4c44d823aa58db30aa6ed350d';
 
 /// Provider for [ApprovalCoordinator].
 ///

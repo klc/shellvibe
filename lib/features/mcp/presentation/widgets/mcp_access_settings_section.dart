@@ -15,6 +15,7 @@ import '../../data/mcp_agent_config.dart';
 import '../../domain/models/mcp_enums.dart';
 import '../notifiers/mcp_settings_notifier.dart';
 import 'mcp_activity_panel.dart';
+import 'mcp_jev_key_card.dart';
 
 /// Settings surface for the MCP agent-access server: the master switch,
 /// live server status, registered client tokens, and the numeric knobs a
@@ -85,6 +86,8 @@ final class McpAccessSettingsSection extends ConsumerWidget {
         // may act at all, and a panel reachable only from elsewhere is a panel
         // nobody opens.
         const McpActivityPanel(),
+        const SizedBox(height: 16),
+        const McpJevKeyCard(),
         const SizedBox(height: 16),
         _buildToolsCard(ref, settings),
         const SizedBox(height: 16),

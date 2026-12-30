@@ -177,6 +177,19 @@ class CommandClassifier {
     return result;
   }
 
+  /// Whether the name of a command [command] runs comes from a variable
+  /// (`s=systemctl; $s stop x`), so its text does not say what runs.
+  bool hasVariableCommandName(String command) {
+    final joined = command.replaceAll('\\\n', '');
+    return [joined, joined.replaceAll(_substitutionEdge, '\n')]
+        .expand(_splitSegments)
+        .any((segment) => _variableCommandName.hasMatch(_runCommand(segment)));
+  }
+
+  static final RegExp _variableCommandName = RegExp(
+    r'^\s*(?:(?:if|while|until)\s+)?\S*\$',
+  );
+
   static final RegExp _substitutionEdge = RegExp(r'[$<>]?\(|[)`]');
   static final RegExp _backticks = RegExp('`([^`]*)`');
   static final RegExp _innermostParens = RegExp(r'([$<>]?)\(([^()]*)\)');

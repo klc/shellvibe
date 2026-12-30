@@ -69,12 +69,16 @@ class PolicyDecision {
   /// this exact command, host and cwd.
   final bool fromRememberedApproval;
 
+  /// In auto mode, why the user is asked. Shown in the approval dialog.
+  final String? riskNote;
+
   const PolicyDecision({
     required this.action,
     required this.category,
     this.message,
     this.hint,
     this.fromRememberedApproval = false,
+    this.riskNote,
   });
 
   /// This decision under [mode], refused when only a remembered approval
@@ -251,6 +255,9 @@ class CommandApprovalRequest {
   /// nothing decides on it.
   final String? description;
 
+  /// [PolicyDecision.riskNote].
+  final String? riskNote;
+
   /// The call that asks. Cancelled, the request is refused and its window
   /// closes.
   final McpCancellation? cancellation;
@@ -266,6 +273,7 @@ class CommandApprovalRequest {
     required this.canRemember,
     this.transfer,
     this.description,
+    this.riskNote,
     this.cancellation,
   });
 }

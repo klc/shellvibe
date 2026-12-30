@@ -11,6 +11,7 @@ import 'package:shellvibe/core/utils/platform_capabilities.dart';
 import 'package:shellvibe/features/vault/presentation/notifiers/identities_notifier.dart';
 
 import '../../../../shared/providers/database_providers.dart';
+import '../../../mcp/data/jev_risk_scorer.dart';
 import '../../../mcp/domain/models/mcp_enums.dart';
 import '../../../workspaces/presentation/providers/workspace_provider.dart';
 import '../../../snippets/presentation/notifiers/snippets_notifier.dart';
@@ -930,8 +931,13 @@ class _HostFormDialogState extends ConsumerState<HostFormDialog> {
                       selectedOptionBuilder: (context, value) =>
                           Text(value.label),
                       options: [
+                        // Auto asks about everything without a Jev API key,
+                        // so it is offered once this device has one.
                         for (final mode in McpAccessMode.values)
-                          ShadOption(value: mode, child: Text(mode.label)),
+                          if (mode != McpAccessMode.auto ||
+                              _mcpMaxMode == mode ||
+                              (ref.watch(jevKeySavedProvider).value ?? false))
+                            ShadOption(value: mode, child: Text(mode.label)),
                       ],
                       onChanged: (val) {
                         if (val != null) setState(() => _mcpMaxMode = val);
@@ -941,7 +947,9 @@ class _HostFormDialogState extends ConsumerState<HostFormDialog> {
                   const SizedBox(height: 8),
                   const _FieldNote(
                     'Read only runs only commands that change nothing. Ask '
-                    'before changes asks you first. Full access runs changes '
+                    'before changes asks you first. Auto runs changes that '
+                    'Jev rates low risk and asks about the rest; it needs a '
+                    'Jev API key, set in AI Access. Full access runs changes '
                     'without asking and can read secrets such as .env files; '
                     'deleting files, sudo and unreadable scripts still ask.',
                   ),
