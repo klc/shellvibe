@@ -12,6 +12,19 @@ and release versions follow [Semantic Versioning](https://semver.org/).
 - macOS: install with Homebrew, `brew install --cask klc/tap/shellvibe`, and
   update with `brew upgrade`.
 
+### Changed
+
+- AI Access: Full access asks less. Commands that read secrets such as `.env`
+  files run without asking, and so do `sed -i` and commands with `$(…)`,
+  backticks or `<(…)` when what is inside needs no approval. Deleting files,
+  `sudo` and scripts that cannot be read still ask, and so do file transfers
+  of secrets.
+
+### Fixed
+
+- AI Access: in Full access, `rm` or `sudo` after another risky command, as in
+  `docker rm web && rm -rf data`, ran without asking.
+
 ### Removed
 
 - macOS: Intel Macs are no longer supported; the app needs Apple Silicon.
