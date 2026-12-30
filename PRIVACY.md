@@ -1,6 +1,6 @@
 # Privacy
 
-**Last updated:** 2026-12-25 · Applies to ShellVibe 1.17.0 for macOS,
+**Last updated:** 2026-12-30 · Applies to ShellVibe 1.18.0 for macOS,
 Windows, Linux, iOS and Android.
 
 ShellVibe is a terminal, SSH and SFTP client. It runs on your machine and talks
@@ -89,6 +89,19 @@ downloaded.
 **Device Link.** Pairing a phone with a desktop session communicates over your
 local network, directly between the two devices. Nothing leaves your network.
 This version has no relay for Device Link.
+
+**Auto access for AI agents — only if you turn it on.** On a host whose AI
+Access level is Auto, ShellVibe asks Jev, a service of TypeSafe, how risky a
+command from an agent is. This needs your own Jev API key, which is kept in the
+operating system's keychain or credential store. For commands that would change
+something, the command text and the directory it runs in go from your machine
+to `api.typesafe.ai` with that key, under TypeSafe's own privacy terms; nothing
+passes through us. The host's name and address and the command's output are not
+added to the request, though a command can name them itself. Commands that look
+like they contain a password or token are not sent, but that check works on
+patterns and can miss unusual forms. Saving the key sends one harmless test
+command (`uptime`). Without a key, or on any other access level, nothing is
+sent.
 
 **Your ShellVibe account — only if you sign in.** Everything in the next
 section happens only while you are signed in. Signing out stops it.
