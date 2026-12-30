@@ -7,6 +7,8 @@ and release versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.18.0] - 2026-12-30
+
 ### Added
 
 - macOS: install with Homebrew, `brew install --cask klc/tap/shellvibe`, and
@@ -15,7 +17,8 @@ and release versions follow [Semantic Versioning](https://semver.org/).
   access. TypeSafe's Jev rates each command that would change something, with
   your own API key: low-risk ones run, the rest ask. Deleting files, `sudo`,
   secrets, file transfers and unreadable scripts always ask, and so does
-  everything Jev cannot rate.
+  everything Jev cannot rate. On those hosts the command and its directory go
+  to TypeSafe; `PRIVACY.md` has the details.
 
 ### Changed
 
@@ -1308,7 +1311,8 @@ entry describes what ShellVibe is rather than what changed.
 - iOS and Android are not released. The code builds for them and they are not
   part of this release.
 
-[Unreleased]: https://github.com/klc/shellvibe/compare/v1.17.0...HEAD
+[Unreleased]: https://github.com/klc/shellvibe/compare/v1.18.0...HEAD
+[1.18.0]: https://github.com/klc/shellvibe/compare/v1.17.0...v1.18.0
 [1.17.0]: https://github.com/klc/shellvibe/compare/v1.16.0...v1.17.0
 [1.16.0]: https://github.com/klc/shellvibe/compare/v1.15.0...v1.16.0
 [1.15.0]: https://github.com/klc/shellvibe/compare/v1.14.0...v1.15.0
